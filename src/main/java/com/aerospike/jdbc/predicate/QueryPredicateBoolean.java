@@ -78,6 +78,7 @@ public class QueryPredicateBoolean implements QueryPredicate {
     }
 
     @Override
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         return primaryKeyRestriction().orElse(Collections.emptyList());
     }

@@ -45,6 +45,7 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
+import static org.testng.Assert.fail;
 
 public class BatchQueriesTest extends JdbcBaseTest {
 
@@ -232,6 +233,43 @@ public class BatchQueriesTest extends JdbcBaseTest {
         assertFalse(exists("del1"));
         assertFalse(exists("del2"));
         assertTrue(exists(testRecord.getPrimaryKey()));
+    }
+
+    @Test
+    public void testStatementSinglePrimaryKeyInDeleteBatch() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1) VALUES ('batch_in_statement', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            statement.addBatch(format("DELETE FROM %s WHERE %s IN ('batch_in_statement')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+            try {
+                assertEquals(statement.executeBatch(), new int[]{1});
+            } catch (BatchUpdateException e) {
+                fail("single-value key IN batch delete must succeed", e);
+            }
+        }
+        assertFalse(exists("batch_in_statement"));
+    }
+
+    @Test
+    public void testPreparedSinglePrimaryKeyInDeleteBatch() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1) VALUES ('batch_in_prepared', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                format("DELETE FROM %s WHERE %s IN (?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, "batch_in_prepared");
+            statement.addBatch();
+            try {
+                assertEquals(statement.executeBatch(), new int[]{1});
+            } catch (BatchUpdateException e) {
+                fail("single-value key IN prepared batch delete must succeed", e);
+            }
+        }
+        assertFalse(exists("batch_in_prepared"));
     }
 
     @Test

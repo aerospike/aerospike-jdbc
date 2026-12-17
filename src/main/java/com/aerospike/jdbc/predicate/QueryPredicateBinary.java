@@ -68,6 +68,7 @@ public class QueryPredicateBinary extends QueryPredicateBase {
     }
 
     @Override
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         if (isPrimaryKeyPredicate() && operator == OperatorBinary.EQ) {
             return Collections.singletonList(value);

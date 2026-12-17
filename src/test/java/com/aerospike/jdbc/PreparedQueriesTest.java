@@ -27,6 +27,7 @@ import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
@@ -183,6 +184,25 @@ public class PreparedQueriesTest {
             closeQuietly(statement);
         }
         assertEquals(count, 0);
+    }
+
+    @Test
+    public void testDeleteBySinglePrimaryKeyInParameter() throws SQLException {
+        String key = "single_in_prepared";
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (%s, int1) VALUES ('%s', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key)), 1);
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                format("DELETE FROM %s WHERE %s IN (?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, key);
+            assertEquals(statement.executeUpdate(), 1);
+        }
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT * FROM %s WHERE %s='%s'",
+                     TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key))) {
+            assertFalse(resultSet.next());
+        }
     }
 
     @Test

@@ -187,6 +187,17 @@ public class QuerySendKeyFalseTest {
     }
 
     @Test
+    public void testDeleteBySinglePrimaryKeyIn() throws SQLException {
+        String key = insertFreshRecord();
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s IN ('%s')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key)), 1);
+        }
+        assertFalse(exists(key));
+        assertTrue(exists(testRecord.getPrimaryKey()));
+    }
+
+    @Test
     public void testDeleteByPrimaryKeyWithPredicate() throws SQLException {
         try (Statement statement = connection.createStatement()) {
             assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s='%s' AND int1=%d",

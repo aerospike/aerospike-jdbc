@@ -171,6 +171,15 @@ public class AerospikeQuery {
         return binNames.length == 0 ? null : binNames;
     }
 
+    /**
+     * Returns the primary keys that the WHERE clause restricts the records to.
+     * For an AND predicate, the result is the intersection of the key sets.
+     * An empty list means either no key restriction or that no key can match.
+     *
+     * @return the restricted primary keys, or an empty list
+     * @deprecated use {@link #primaryKeyRestriction()} to distinguish no restriction from no matching key
+     */
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         if (predicate != null) {
             return predicate.getPrimaryKeys();

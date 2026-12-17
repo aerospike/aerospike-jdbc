@@ -32,6 +32,15 @@ public interface QueryPredicate {
         return KeyedCondition.residual(toFilterExpression(true));
     }
 
+    /**
+     * Returns the primary keys that this predicate restricts the records to.
+     * For an AND predicate, the result is the intersection of the key sets.
+     * An empty list means either no key restriction or that no key can match.
+     *
+     * @return the restricted primary keys, or an empty list
+     * @deprecated use {@link #primaryKeyRestriction()} to distinguish no restriction from no matching key
+     */
+    @Deprecated
     default Collection<Object> getPrimaryKeys() {
         return Collections.emptyList();
     }

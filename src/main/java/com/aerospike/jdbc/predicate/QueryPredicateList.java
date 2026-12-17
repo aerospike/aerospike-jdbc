@@ -59,6 +59,7 @@ public class QueryPredicateList extends QueryPredicateBase {
     }
 
     @Override
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         if (!isPrimaryKeyIn()) {
             return Collections.emptyList();

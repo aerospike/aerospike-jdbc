@@ -29,6 +29,8 @@ public class KeyBindingTest {
     public Object[][] bindings() {
         return new Object[][]{
                 // Folding
+                row("__key IN ('a')", "a", true),
+                row("__key IN ('a')", "b", false),
                 row("__key IN ('a', 'b') AND __key <> 'b'", "a", true),
                 row("__key IN ('a', 'b') AND __key <> 'b'", "b", false),
                 row("__key = 'a' AND (__key = 'a' OR int1 = 1)", "a", true),

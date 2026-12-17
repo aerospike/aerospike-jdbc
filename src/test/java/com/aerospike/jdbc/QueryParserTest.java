@@ -250,7 +250,8 @@ public class QueryParserTest {
         Timestamp second = Timestamp.valueOf("2021-01-01 00:00:00");
         AerospikeQuery count = AerospikeQuery.parse("SELECT count(*) FROM jdbc WHERE __key IN (?, ?)",
                 Arrays.asList(first, second));
-        assertEquals(new ArrayList<>(count.getPrimaryKeys()), Arrays.asList(first, second));
+        assertEquals(new ArrayList<>(count.primaryKeyRestriction().orElseThrow(AssertionError::new)),
+                Arrays.asList(first, second));
     }
 
     @Test
@@ -267,6 +268,6 @@ public class QueryParserTest {
     }
 
     private static List<Object> primaryKeys(String where, Object... params) throws SqlParseException {
-        return new ArrayList<>(select(where, params).getPrimaryKeys());
+        return new ArrayList<>(select(where, params).primaryKeyRestriction().orElse(Collections.emptyList()));
     }
 }
