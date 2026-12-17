@@ -6,8 +6,10 @@ import com.aerospike.client.policy.AuthMode;
 import com.aerospike.jdbc.model.DriverConfiguration;
 import org.testng.annotations.Test;
 
+import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.Properties;
+import java.util.concurrent.Executors;
 
 import static com.aerospike.jdbc.model.DriverConfiguration.REDACTED_STRING;
 import static com.aerospike.jdbc.model.DriverConfiguration.sanitizeUrl;
@@ -74,6 +76,32 @@ public class ParseJdbcUrlTest {
     }
 
     @Test
+    public void testBatchPolicyRetries() throws Exception {
+        Class.forName("com.aerospike.jdbc.AerospikeDriver").newInstance();
+        try (Connection connection = DriverManager.getConnection("jdbc:aerospike:localhost:3000/test")) {
+            IAerospikeClient client = ((AerospikeConnection) connection).getClient();
+            assertEquals(client.getBatchPolicyDefault().maxRetries, 2);
+            assertEquals(client.getBatchParentPolicyWriteDefault().maxRetries, 0);
+        }
+        try (Connection connection = DriverManager.getConnection("jdbc:aerospike:localhost:3000/test?maxRetries=3")) {
+            IAerospikeClient client = ((AerospikeConnection) connection).getClient();
+            assertEquals(client.getBatchPolicyDefault().maxRetries, 3);
+            assertEquals(client.getBatchParentPolicyWriteDefault().maxRetries, 3);
+        }
+    }
+
+    @Test
+    public void testSetNetworkTimeoutAppliesToBatchWritePolicy() throws Exception {
+        Class.forName("com.aerospike.jdbc.AerospikeDriver").newInstance();
+        try (Connection connection = DriverManager.getConnection("jdbc:aerospike:localhost:3000/test")) {
+            connection.setNetworkTimeout(Executors.newSingleThreadExecutor(), 7000);
+            IAerospikeClient client = ((AerospikeConnection) connection).getClient();
+            assertEquals(client.getBatchParentPolicyWriteDefault().totalTimeout, 7000);
+            assertEquals(client.getBatchParentPolicyWriteDefault().connectTimeout, 7000);
+        }
+    }
+
+    @Test
     public void testInapplicableUrl() throws Exception {
         AerospikeDriver driver = (AerospikeDriver) Class.forName("com.aerospike.jdbc.AerospikeDriver")
                 .newInstance();
@@ -97,6 +125,7 @@ public class ParseJdbcUrlTest {
         assertEquals(client.getQueryPolicyDefault().totalTimeout, timeout);
         assertEquals(client.getScanPolicyDefault().totalTimeout, timeout);
         assertEquals(client.getBatchPolicyDefault().totalTimeout, timeout);
+        assertEquals(client.getBatchParentPolicyWriteDefault().totalTimeout, timeout);
     }
 
     private void assertSendKeyAll(IAerospikeClient client, boolean sendKey) {
@@ -105,5 +134,6 @@ public class ParseJdbcUrlTest {
         assertEquals(client.getQueryPolicyDefault().sendKey, sendKey);
         assertEquals(client.getScanPolicyDefault().sendKey, sendKey);
         assertEquals(client.getBatchPolicyDefault().sendKey, sendKey);
+        assertEquals(client.getBatchParentPolicyWriteDefault().sendKey, sendKey);
     }
 }

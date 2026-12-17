@@ -13,6 +13,7 @@ import java.util.Objects;
 import static com.aerospike.jdbc.util.Asserts.expectThrowsCause;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.sleep;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
@@ -31,6 +32,7 @@ public class IndexQueriesTest extends JdbcBaseTest {
     @BeforeClass
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         Statement statement = null;
         int count;
         String query = testRecord.toInsertQuery();

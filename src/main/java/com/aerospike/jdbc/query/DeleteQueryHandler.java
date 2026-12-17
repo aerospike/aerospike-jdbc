@@ -12,6 +12,8 @@ import com.aerospike.jdbc.async.FutureDeleteListener;
 import com.aerospike.jdbc.async.RecordSetRecordSequenceListener;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.model.QueryType;
+import com.aerospike.jdbc.util.WriteResults;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -36,7 +38,7 @@ public class DeleteQueryHandler extends BaseQueryHandler {
                 return new Pair<>(emptyRecordSet(query), 0);
             }
             logger.info("DELETE primary key");
-            FutureDeleteListener listener = new FutureDeleteListener(targets.size());
+            FutureDeleteListener listener = new FutureDeleteListener(targets.size(), newWriteResults(QueryType.DELETE));
             for (KeyedTargets.Target target : targets.targets()) {
                 WritePolicy writePolicy = targets.policy(target.getFilter(),
                         filter -> policyBuilder.buildDeleteByKeyPolicy(query, filter));
@@ -59,21 +61,21 @@ public class DeleteQueryHandler extends BaseQueryHandler {
                     query.getSetName());
 
             final WritePolicy deletePolicy = policyBuilder.buildDeleteWritePolicy(query);
-            int count = 0;
-            AerospikeException firstFailure = null;
+            WriteResults results = newWriteResults(QueryType.DELETE);
             for (KeyRecord r : listener.getRecordSet()) {
                 try {
-                    if (client.delete(deletePolicy, r.key))
-                        count++;
+                    if (client.delete(deletePolicy, r.key)) {
+                        results.recordSuccess();
+                    } else {
+                        results.recordNotAffected();
+                    }
                 } catch (AerospikeException e) {
-                    firstFailure = onScanWriteFailure(e, firstFailure);
+                    logAerospikeException(e);
+                    results.recordFailure(e);
                 }
             }
-            if (firstFailure != null) {
-                throw firstFailure;
-            }
 
-            return new Pair<>(emptyRecordSet(query), count);
+            return new Pair<>(emptyRecordSet(query), results.toUpdateCount());
         }
     }
 }

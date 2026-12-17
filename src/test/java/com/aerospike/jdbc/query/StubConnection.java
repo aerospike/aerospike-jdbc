@@ -28,8 +28,12 @@ final class StubConnection {
     }
 
     static Statement statement(IAerospikeClient client) {
+        return statement(client, true, new Properties());
+    }
+
+    static Statement statement(IAerospikeClient client, boolean batchOpsSupported, Properties driverProperties) {
         try {
-            DriverPolicy driverPolicy = new DriverPolicy(new Properties());
+            DriverPolicy driverPolicy = new DriverPolicy(driverProperties);
             DriverConfiguration config = new DriverConfiguration(new Properties());
             Field driverPolicyField = DriverConfiguration.class.getDeclaredField("driverPolicy");
             driverPolicyField.setAccessible(true);
@@ -50,7 +54,7 @@ final class StubConnection {
 
                 @Override
                 public boolean isBatchOpsSupported() {
-                    return true;
+                    return batchOpsSupported;
                 }
             };
 

@@ -13,6 +13,8 @@ import com.aerospike.jdbc.async.FutureWriteListener;
 import com.aerospike.jdbc.async.RecordSetRecordSequenceListener;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.model.QueryType;
+import com.aerospike.jdbc.util.WriteResults;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -38,7 +40,7 @@ public class UpdateQueryHandler extends BaseQueryHandler {
             }
             logger.info("UPDATE primary key");
             final Bin[] bins = getBins(query);
-            FutureWriteListener listener = new FutureWriteListener(targets.size());
+            FutureWriteListener listener = new FutureWriteListener(targets.size(), newWriteResults(QueryType.UPDATE));
             for (KeyedTargets.Target target : targets.targets()) {
                 WritePolicy writePolicy = targets.policy(target.getFilter(),
                         filter -> policyBuilder.buildUpdateByKeyPolicy(query, filter));
@@ -61,21 +63,18 @@ public class UpdateQueryHandler extends BaseQueryHandler {
             client.scanAll(EventLoopProvider.getEventLoop(), listener, scanPolicy, query.getCatalog(),
                     query.getSetName());
 
-            int count = 0;
-            AerospikeException firstFailure = null;
+            WriteResults results = newWriteResults(QueryType.UPDATE);
             for (KeyRecord r : listener.getRecordSet()) {
                 try {
                     client.put(writePolicy, r.key, bins);
-                    count++;
+                    results.recordSuccess();
                 } catch (AerospikeException e) {
-                    firstFailure = onScanWriteFailure(e, firstFailure);
+                    logAerospikeException(e);
+                    results.recordFailure(e);
                 }
             }
-            if (firstFailure != null) {
-                throw firstFailure;
-            }
 
-            return new Pair<>(emptyRecordSet(query), count);
+            return new Pair<>(emptyRecordSet(query), results.toUpdateCount());
         }
     }
 }

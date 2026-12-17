@@ -1,6 +1,9 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.AerospikeException;
+import com.aerospike.client.ResultCode;
 import com.aerospike.jdbc.util.TestRecord;
+import org.testng.SkipException;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeClass;
@@ -9,9 +12,11 @@ import org.testng.annotations.Test;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.logging.Logger;
@@ -23,13 +28,17 @@ import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
+import static com.aerospike.jdbc.util.TestUtil.maxRecordSize;
+import static com.aerospike.jdbc.util.TestUtil.openConnection;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class SimpleQueriesTest {
 
@@ -66,6 +75,7 @@ public class SimpleQueriesTest {
     @BeforeMethod
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         Statement statement = null;
         int count;
         String query = testRecord.toInsertQuery();
@@ -243,6 +253,170 @@ public class SimpleQueriesTest {
                      TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
             assertTrue(resultSet.next(), "record key1 must exist");
             return resultSet.getInt("int2");
+        }
+    }
+
+    @Test
+    public void testInsertDuplicateKeyThrows() throws SQLException {
+        SQLException e = expectWriteFailure(format("INSERT INTO %s (%s, int2) VALUES ('key1', 77)",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+        assertEquals(e.getSQLState(), "23000");
+        assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+        assertTrue(e.getMessage().contains("0 written"), e.getMessage());
+        assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+        assertEquals(selectInt2ByKey(), testRecord.getInt2());
+    }
+
+    @Test
+    public void testMultiRowInsertWithDuplicateKeyThrowsAndWritesOthers() throws SQLException {
+        SQLException e = expectWriteFailure(format(
+                "INSERT INTO %s (%s, int2) VALUES ('n1', 1), ('key1', 77), ('n2', 2)",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+        assertEquals(e.getSQLState(), "23000");
+        assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+        assertTrue(e.getMessage().contains("2 written"), e.getMessage());
+        assertTrue(exists("n1"));
+        assertTrue(exists("n2"));
+        assertEquals(selectInt2ByKey(), testRecord.getInt2());
+    }
+
+    @Test
+    public void testInsertDuplicateKeySkippedWithOption() throws Exception {
+        try (Connection skipConnection = openConnection("&batchSkipDuplicateKeys=true");
+             Statement statement = skipConnection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int2) VALUES ('n1', 1), ('key1', 77), ('n2', 2)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 2);
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (%s, int2) VALUES ('key1', 77)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+        }
+        assertTrue(exists("n1"));
+        assertTrue(exists("n2"));
+        assertEquals(selectInt2ByKey(), testRecord.getInt2());
+    }
+
+    @Test
+    public void testInsertInvalidNamespaceThrows() {
+        SQLException e = expectWriteFailure(format("INSERT INTO no_such_namespace.%s (%s, int2) VALUES ('a', 1)",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+        assertEquals(e.getSQLState(), "HY000");
+        assertEquals(e.getErrorCode(), ResultCode.INVALID_NAMESPACE);
+        assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+    }
+
+    @Test
+    public void testUpdateByKeyInvalidNamespaceThrows() {
+        SQLException e = expectWriteFailure(format("UPDATE no_such_namespace.%s SET int2=1 WHERE %s='a'",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+        assertEquals(e.getSQLState(), "HY000");
+        assertEquals(e.getErrorCode(), ResultCode.INVALID_NAMESPACE);
+        assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+    }
+
+    @Test
+    public void testDeleteByKeyInvalidNamespaceThrows() {
+        SQLException e = expectWriteFailure(format("DELETE FROM no_such_namespace.%s WHERE %s='a'",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+        assertEquals(e.getSQLState(), "HY000");
+        assertEquals(e.getErrorCode(), ResultCode.INVALID_NAMESPACE);
+        assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+    }
+
+    @Test
+    public void testUpdateByKeyRecordTooBigThrows() throws SQLException {
+        String tooBig = tooBigString();
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "UPDATE %s SET str1=? WHERE %s='key1'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, tooBig);
+            SQLException e = expectThrows(SQLException.class, statement::executeUpdate);
+            assertEquals(e.getSQLState(), "HY000");
+            assertEquals(e.getErrorCode(), ResultCode.RECORD_TOO_BIG);
+            assertTrue(e.getMessage().contains("0 written"), e.getMessage());
+        }
+        assertEquals(selectStr1ByKey(), testRecord.getStr1());
+    }
+
+    @Test
+    public void testScanUpdateRecordTooBigThrows() throws SQLException {
+        String tooBig = tooBigString();
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1) VALUES ('s1', 1), ('s2', 2)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 2);
+        }
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "UPDATE %s SET str1=? WHERE int1 > 0", TABLE_NAME))) {
+            statement.setString(1, tooBig);
+            SQLException e = expectThrows(SQLException.class, statement::executeUpdate);
+            assertEquals(e.getSQLState(), "HY000");
+            assertEquals(e.getErrorCode(), ResultCode.RECORD_TOO_BIG);
+            assertTrue(e.getMessage().contains("0 written"), e.getMessage());
+        }
+        assertEquals(selectStr1ByKey(), testRecord.getStr1());
+    }
+
+    @Test
+    public void testMissingAndFilteredKeysGiveZero() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=5 WHERE %s='nope'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s='nope'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=5 WHERE %s='key1' AND int1=999",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=1 WHERE %s IN ('key1', 'nope')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=5 WHERE int1 > 999999", TABLE_NAME)), 0);
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE int1 > 999999", TABLE_NAME)), 0);
+        }
+    }
+
+    @Test
+    public void testFailedStatementClearsState() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=2 WHERE %s='key1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            assertEquals(statement.getUpdateCount(), 1);
+
+            expectThrows(SQLException.class, () -> statement.executeUpdate(format(
+                    "UPDATE no_such_namespace.%s SET int2=1 WHERE %s='a'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)));
+            assertEquals(statement.getUpdateCount(), -1);
+            assertNull(statement.getResultSet());
+        }
+    }
+
+    private static SQLException expectWriteFailure(String sql) {
+        return expectThrows(SQLException.class, () -> {
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate(sql);
+            }
+        });
+    }
+
+    private static String tooBigString() {
+        long max = maxRecordSize(HOSTNAME, PORT, NAMESPACE);
+        if (max <= 0) {
+            throw new SkipException("max-record-size is not available");
+        }
+        char[] chars = new char[(int) (max + 1024 * 1024)];
+        Arrays.fill(chars, 'x');
+        return new String(chars);
+    }
+
+    private static boolean exists(String key) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT int2 FROM %s WHERE %s='%s'",
+                     TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key))) {
+            return resultSet.next();
+        }
+    }
+
+    private static String selectStr1ByKey() throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT str1 FROM %s WHERE %s='key1'",
+                     TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            assertTrue(resultSet.next(), "record key1 must exist");
+            return resultSet.getString("str1");
         }
     }
 

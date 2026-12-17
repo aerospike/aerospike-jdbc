@@ -99,6 +99,7 @@ public final class DriverConfiguration {
             copy(client.getScanPolicyDefault());
             copy(client.getQueryPolicyDefault());
             copy(client.getBatchPolicyDefault());
+            copy(client.getBatchParentPolicyWriteDefault());
             copy(client.getInfoPolicyDefault());
         }
         driverPolicy = new DriverPolicy(getClientInfo());

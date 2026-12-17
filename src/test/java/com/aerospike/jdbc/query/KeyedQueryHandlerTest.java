@@ -1,5 +1,6 @@
 package com.aerospike.jdbc.query;
 
+import com.aerospike.client.AerospikeException;
 import com.aerospike.client.BatchRead;
 import com.aerospike.client.Bin;
 import com.aerospike.client.IAerospikeClient;
@@ -11,6 +12,7 @@ import com.aerospike.client.async.EventLoop;
 import com.aerospike.client.exp.Expression;
 import com.aerospike.client.listener.BatchSequenceListener;
 import com.aerospike.client.listener.DeleteListener;
+import com.aerospike.client.listener.RecordSequenceListener;
 import com.aerospike.client.listener.WriteListener;
 import com.aerospike.client.policy.BatchPolicy;
 import com.aerospike.client.policy.ScanPolicy;
@@ -18,6 +20,7 @@ import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverPolicy;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.util.WriteFailedException;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.testng.annotations.Test;
 
@@ -27,7 +30,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 
 import static org.testng.Assert.assertEquals;
@@ -37,6 +42,7 @@ import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class KeyedQueryHandlerTest {
 
@@ -112,6 +118,7 @@ public class KeyedQueryHandlerTest {
         assertEquals(dataCalls, Collections.emptyList());
         assertEquals(batchPolicies.size(), 1);
         assertNotNull(batchPolicies.get(0));
+        assertEquals(batchPolicies.get(0).maxRetries, 2);
         assertEquals(reads.size(), 3);
         for (BatchRead read : reads) {
             assertFalse(read.readAllBins);
@@ -205,6 +212,126 @@ public class KeyedQueryHandlerTest {
             for (int i = offset; i < offset + 3; i++) {
                 assertTrue(policies.get(i).failOnFilteredOut);
             }
+        }
+    }
+
+    @Test(timeOut = 10000)
+    public void testUpdateByKeyPartialFailure() throws SqlParseException {
+        Map<String, Integer> codes = keyCodes(ResultCode.OK, ResultCode.KEY_NOT_FOUND_ERROR,
+                ResultCode.RECORD_TOO_BIG, ResultCode.FILTERED_OUT);
+        IAerospikeClient client = client((method, args) -> {
+            if (StubClient.is(method, "put", EventLoop.class, WriteListener.class, WritePolicy.class, Key.class,
+                    Bin[].class)) {
+                Key key = (Key) args[3];
+                int code = codes.get(key.userKey.toString());
+                if (code == ResultCode.OK) {
+                    ((WriteListener) args[1]).onSuccess(key);
+                } else {
+                    ((WriteListener) args[1]).onFailure(new AerospikeException(code));
+                }
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        codes.put("c", ResultCode.KEY_NOT_FOUND_ERROR);
+        assertEquals(new UpdateQueryHandler(client, statement).execute(parse(
+                "UPDATE jdbc SET int2=1 WHERE __key IN ('a', 'b', 'c', 'd')")).getRight().intValue(), 1);
+
+        codes.put("c", ResultCode.RECORD_TOO_BIG);
+        WriteFailedException e = expectThrows(WriteFailedException.class, () -> new UpdateQueryHandler(client,
+                statement).execute(parse("UPDATE jdbc SET int2=1 WHERE __key IN ('a', 'b', 'c', 'd')")));
+        assertEquals(e.getResultCode(), ResultCode.RECORD_TOO_BIG);
+        assertEquals(e.getWritten(), 1);
+        assertTrue(e.getMessage().contains("1 written"), e.getMessage());
+    }
+
+    @Test(timeOut = 10000)
+    public void testDeleteByKeyPartialFailure() throws SqlParseException {
+        Map<String, Integer> codes = keyCodes(ResultCode.OK, ResultCode.KEY_NOT_FOUND_ERROR,
+                ResultCode.RECORD_TOO_BIG, ResultCode.FILTERED_OUT);
+        IAerospikeClient client = client((method, args) -> {
+            if (StubClient.is(method, "delete", EventLoop.class, DeleteListener.class, WritePolicy.class,
+                    Key.class)) {
+                Key key = (Key) args[3];
+                int code = codes.get(key.userKey.toString());
+                DeleteListener listener = (DeleteListener) args[1];
+                if (code == ResultCode.OK) {
+                    listener.onSuccess(key, true);
+                } else if (code == ResultCode.KEY_NOT_FOUND_ERROR) {
+                    listener.onSuccess(key, false);
+                } else {
+                    listener.onFailure(new AerospikeException(code));
+                }
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        codes.put("c", ResultCode.KEY_NOT_FOUND_ERROR);
+        assertEquals(new DeleteQueryHandler(client, statement).execute(parse(
+                "DELETE FROM jdbc WHERE __key IN ('a', 'b', 'c', 'd')")).getRight().intValue(), 1);
+
+        codes.put("c", ResultCode.RECORD_TOO_BIG);
+        WriteFailedException e = expectThrows(WriteFailedException.class, () -> new DeleteQueryHandler(client,
+                statement).execute(parse("DELETE FROM jdbc WHERE __key IN ('a', 'b', 'c', 'd')")));
+        assertEquals(e.getResultCode(), ResultCode.RECORD_TOO_BIG);
+        assertEquals(e.getWritten(), 1);
+        assertTrue(e.getMessage().contains("1 written"), e.getMessage());
+    }
+
+    @Test(timeOut = 10000)
+    public void testScanUpdateAndDeletePartialFailure() throws SqlParseException {
+        Map<String, Integer> codes = keyCodes(ResultCode.OK, ResultCode.RECORD_TOO_BIG,
+                ResultCode.KEY_NOT_FOUND_ERROR);
+        IAerospikeClient client = client((method, args) -> {
+            if (StubClient.is(method, "scanAll", EventLoop.class, RecordSequenceListener.class, ScanPolicy.class,
+                    String.class, String.class, String[].class)) {
+                RecordSequenceListener listener = (RecordSequenceListener) args[1];
+                for (String key : new String[]{"a", "b", "c"}) {
+                    listener.onRecord(new Key("test", "jdbc", key), null);
+                }
+                listener.onSuccess();
+                return null;
+            }
+            if (StubClient.is(method, "put", WritePolicy.class, Key.class, Bin[].class)) {
+                failOnCode(codes, (Key) args[1]);
+                return null;
+            }
+            if (StubClient.is(method, "delete", WritePolicy.class, Key.class)) {
+                failOnCode(codes, (Key) args[1]);
+                return true;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        WriteFailedException update = expectThrows(WriteFailedException.class, () -> new UpdateQueryHandler(client,
+                statement).execute(parse("UPDATE jdbc SET int2=1 WHERE int1 > 0")));
+        assertEquals(update.getResultCode(), ResultCode.RECORD_TOO_BIG);
+        assertEquals(update.getWritten(), 1);
+
+        WriteFailedException delete = expectThrows(WriteFailedException.class, () -> new DeleteQueryHandler(client,
+                statement).execute(parse("DELETE FROM jdbc WHERE int1 > 0")));
+        assertEquals(delete.getResultCode(), ResultCode.RECORD_TOO_BIG);
+        assertEquals(delete.getWritten(), 1);
+    }
+
+    private static Map<String, Integer> keyCodes(int... resultCodes) {
+        Map<String, Integer> codes = new HashMap<>();
+        String[] keys = {"a", "b", "c", "d"};
+        for (int i = 0; i < resultCodes.length; i++) {
+            codes.put(keys[i], resultCodes[i]);
+        }
+        return codes;
+    }
+
+    private static void failOnCode(Map<String, Integer> codes, Key key) {
+        int code = codes.get(key.userKey.toString());
+        if (code != ResultCode.OK) {
+            throw new AerospikeException(code);
         }
     }
 

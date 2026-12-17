@@ -9,6 +9,7 @@ import com.aerospike.jdbc.async.FutureBatchOperateListListener;
 import com.aerospike.jdbc.async.FutureWriteListener;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.model.QueryType;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -46,7 +47,7 @@ public class InsertQueryHandler extends BaseQueryHandler {
             checkRowSize(query, i, rows.get(i));
         }
 
-        FutureWriteListener listener = new FutureWriteListener(rows.size());
+        FutureWriteListener listener = new FutureWriteListener(rows.size(), newWriteResults(QueryType.INSERT));
         WritePolicy writePolicy = policyBuilder.buildCreateOnlyPolicy(query);
 
         for (List<Object> values : rows) {
@@ -74,7 +75,7 @@ public class InsertQueryHandler extends BaseQueryHandler {
         for (int i = 0; i < rows.size(); i++) {
             batchRecords.add(toBatchWrite(query, i, binNames, rows.get(i), batchWritePolicy));
         }
-        BatchPolicy batchPolicy = policyBuilder.buildBatchPolicyDefault(query);
+        BatchPolicy batchPolicy = policyBuilder.buildBatchParentPolicyWrite(query);
         try {
             client.operate(EventLoopProvider.getEventLoop(), listener, batchPolicy, batchRecords);
         } catch (AerospikeException e) {
@@ -82,7 +83,8 @@ public class InsertQueryHandler extends BaseQueryHandler {
             listener.onFailure(e);
         }
 
-        return new Pair<>(emptyRecordSet(query), getUpdateCount(listener.getTotal()));
+        return new Pair<>(emptyRecordSet(query),
+                getUpdateCount(newWriteResults(QueryType.INSERT), batchRecords, listener.getTotal()));
     }
 
     protected Bin[] buildBinArray(List<String> binNames, List<Object> values) {

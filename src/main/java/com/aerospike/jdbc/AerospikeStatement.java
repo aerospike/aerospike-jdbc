@@ -1,5 +1,6 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.AerospikeException;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Txn;
 import com.aerospike.jdbc.model.AerospikeQuery;
@@ -10,6 +11,8 @@ import com.aerospike.jdbc.query.QueryPerformer;
 import com.aerospike.jdbc.sql.AerospikeRecordResultSet;
 import com.aerospike.jdbc.sql.SimpleWrapper;
 import com.aerospike.jdbc.util.AuxStatementParser;
+import com.aerospike.jdbc.util.BatchUpdateCounts;
+import com.aerospike.jdbc.util.WriteFailedException;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -66,11 +69,31 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
         try {
             result = QueryPerformer.executeQuery(client, this, query,
                     connection.getConfiguration().getDriverPolicy());
+        } catch (WriteFailedException e) {
+            resultSet = null;
+            updateCount = -1;
+            throw e.toSQLException();
         } catch (Exception e) {
-            throw new SQLException(e);
+            resultSet = null;
+            updateCount = -1;
+            throw toSqlException(e);
         }
         resultSet = result.getLeft();
         updateCount = result.getRight();
+    }
+
+    /**
+     * Converts a failure to a {@link SQLException}. If an {@link AerospikeException} is in the cause chain,
+     * its result code is the vendor code and gives the SQLState.
+     */
+    private static SQLException toSqlException(Exception e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof AerospikeException) {
+                int resultCode = ((AerospikeException) t).getResultCode();
+                return new SQLException(e.toString(), BatchUpdateCounts.sqlStateOf(resultCode), resultCode, e);
+            }
+        }
+        return new SQLException(e);
     }
 
     protected AerospikeQuery parseQuery(String sql, List<Object> sqlParameters) throws SQLException {

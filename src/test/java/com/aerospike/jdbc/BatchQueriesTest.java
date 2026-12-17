@@ -16,7 +16,6 @@ import org.testng.annotations.Test;
 
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -35,8 +34,9 @@ import static com.aerospike.jdbc.util.TestConfig.HOSTNAME;
 import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
-import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.isStrongConsistencyNamespace;
+import static com.aerospike.jdbc.util.TestUtil.openConnection;
 import static java.lang.String.format;
 import static java.sql.Statement.EXECUTE_FAILED;
 import static org.testng.Assert.assertEquals;
@@ -57,6 +57,7 @@ public class BatchQueriesTest extends JdbcBaseTest {
     @BeforeMethod
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         try (Statement statement = connection.createStatement()) {
             assertEquals(statement.executeUpdate(testRecord.toInsertQuery()), 1);
         }
@@ -580,6 +581,134 @@ public class BatchQueriesTest extends JdbcBaseTest {
         }
     }
 
+    @Test
+    public void testAddBatchKeepsParametersInsert() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(INSERT_QUERY)) {
+            addInsertBatch(statement, "keep1", 5, 6);
+            // Only the key changes: the other parameters keep their values.
+            statement.setString(1, "keep2");
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1, 1});
+        }
+        for (String key : new String[]{"keep1", "keep2"}) {
+            Record rec = get(key);
+            assertEquals(rec.getInt("int1"), 5, key);
+            assertEquals(rec.getInt("int2"), 6, key);
+            assertEquals(rec.getString("str1"), "value_keep1", key);
+        }
+    }
+
+    @Test
+    public void testAddBatchKeepsBinsUpdate() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1, int2, str1) VALUES ('k1', 1, 1, 'orig'), ('k2', 2, 2, 'orig')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 2);
+        }
+        String query = format("UPDATE %s SET int2=?, str1=? WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setInt(1, 50);
+            statement.setString(2, "updated");
+            statement.setString(3, "k1");
+            statement.addBatch();
+            statement.setString(3, "k2");
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1, 1});
+        }
+        for (String key : new String[]{"k1", "k2"}) {
+            Record rec = get(key);
+            assertEquals(rec.getInt("int2"), 50, key);
+            assertEquals(rec.getString("str1"), "updated", key);
+        }
+    }
+
+    @Test
+    public void testAddBatchKeepsKeyUpdate() throws SQLException {
+        String query = format("UPDATE %s SET int2=?, str1=? WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
+        String key = testRecord.getPrimaryKey();
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setInt(1, 50);
+            statement.setString(2, "first");
+            statement.setString(3, key);
+            statement.addBatch();
+            // The key is not set again: it keeps its value.
+            statement.setInt(1, 60);
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1, 1});
+        }
+        Record rec = get(key);
+        assertEquals(rec.getInt("int2"), 60);
+        assertEquals(rec.getString("str1"), "first");
+    }
+
+    @Test
+    public void testAddBatchKeepsParametersDelete() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1) VALUES ('dk1', 5), ('dk2', 5), ('dk3', 6)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 3);
+        }
+        String query = format("DELETE FROM %s WHERE %s=? AND int1=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setString(1, "dk1");
+            statement.setInt(2, 5);
+            statement.addBatch();
+            // Only the key changes: int1 keeps its value 5.
+            statement.setString(1, "dk2");
+            statement.addBatch();
+            // The kept int1=5 does not match the record with int1=6.
+            statement.setString(1, "dk3");
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1, 1, 0});
+        }
+        assertFalse(exists("dk1"));
+        assertFalse(exists("dk2"));
+        assertTrue(exists("dk3"));
+    }
+
+    @Test
+    public void testClearParametersAfterAddBatch() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(INSERT_QUERY)) {
+            addInsertBatch(statement, "clear1", 5, 6);
+            statement.clearParameters();
+            statement.setString(1, "clear2");
+            statement.setInt(3, 7);
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1, 1});
+        }
+        Record rec = get("clear2");
+        assertEquals(rec.getInt("int2"), 7);
+        assertFalse(rec.bins.containsKey("int1"));
+        assertFalse(rec.bins.containsKey("str1"));
+        assertEquals(get("clear1").getInt("int1"), 5);
+    }
+
+    @Test
+    public void testParametersSurviveExecuteBatchAndClearBatch() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(INSERT_QUERY)) {
+            addInsertBatch(statement, "surv1", 5, 6);
+            assertEquals(statement.executeBatch(), new int[]{1});
+
+            statement.setString(1, "surv2");
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1});
+
+            statement.setString(1, "surv3");
+            statement.addBatch();
+            statement.clearBatch();
+            statement.setString(1, "surv4");
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1});
+        }
+        assertFalse(exists("surv3"));
+        for (String key : new String[]{"surv2", "surv4"}) {
+            Record rec = get(key);
+            assertEquals(rec.getInt("int1"), 5, key);
+            assertEquals(rec.getInt("int2"), 6, key);
+            assertEquals(rec.getString("str1"), "value_surv1", key);
+        }
+    }
+
     private static void insertKeyedRecords() throws SQLException {
         try (Statement statement = connection.createStatement()) {
             assertEquals(statement.executeUpdate(format(
@@ -606,13 +735,6 @@ public class BatchQueriesTest extends JdbcBaseTest {
         statement.setInt(3, int2);
         statement.setString(4, "value_" + key);
         statement.addBatch();
-    }
-
-    private static Connection openConnection(String extraParams) throws SQLException {
-        String url = format("jdbc:aerospike:%s:%d/%s?sendKey=true&refuseScan=false%s%s",
-                HOSTNAME, PORT, NAMESPACE, durableDeleteUrlSuffixIfStrongConsistency(HOSTNAME, PORT, NAMESPACE),
-                extraParams);
-        return DriverManager.getConnection(url);
     }
 
     private static IAerospikeClient getClient() {

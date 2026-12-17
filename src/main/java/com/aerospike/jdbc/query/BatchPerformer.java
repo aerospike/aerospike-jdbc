@@ -20,6 +20,8 @@ import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverPolicy;
 import com.aerospike.jdbc.util.AerospikeVersion;
 import com.aerospike.jdbc.util.BatchUpdateCounts;
+import com.aerospike.jdbc.util.FutureUtils;
+import com.aerospike.jdbc.util.WriteFailedException;
 
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -27,7 +29,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
 
@@ -170,8 +171,11 @@ public class BatchPerformer {
     private void executeIndividually(int index, BatchCommand command, BatchUpdateCounts updateCounts) {
         logger.fine(() -> format("Batch command %d: %s", index, command.getQueryType()));
         try {
-            updateCounts.setCount(index, QueryPerformer.executeQueryStrict(client, statement,
+            updateCounts.setCount(index, QueryPerformer.executeQuery(client, statement,
                     command.getQuery(), driverPolicy).getRight());
+        } catch (WriteFailedException e) {
+            logger.warning(() -> format("Batch command %d failed: %s", index, e.getMessage()));
+            updateCounts.setFailed(index, e.getCause());
         } catch (RuntimeException e) {
             logger.warning(() -> format("Batch command %d failed: %s", index, e.getMessage()));
             updateCounts.setFailed(index, e);
@@ -214,7 +218,7 @@ public class BatchPerformer {
         FutureBatchOperateListListener listener = new FutureBatchOperateListListener();
         try {
             client.operate(EventLoopProvider.getEventLoop(), listener,
-                    policyBuilder.buildBatchPolicyDefault(query), records);
+                    policyBuilder.buildBatchParentPolicyWrite(query), records);
         } catch (AerospikeException e) {
             listener.onFailure(e);
         } catch (RuntimeException e) {
@@ -250,13 +254,7 @@ public class BatchPerformer {
 
     private AerospikeException await(Future<?> future) throws SQLException {
         try {
-            future.get();
-            return null;
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof AerospikeException) {
-                return (AerospikeException) e.getCause();
-            }
-            return new AerospikeException(e.getCause());
+            return FutureUtils.awaitFailure(future);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SQLException("Interrupted while waiting for the batch to complete", e);

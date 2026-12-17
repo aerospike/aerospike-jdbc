@@ -201,6 +201,10 @@ public class AerospikePreparedStatement extends AerospikeStatement implements Pr
         return query.getQueryType() == QueryType.SELECT;
     }
 
+    /**
+     * Adds the current parameter values as a batch entry. The parameter values are kept, as the JDBC
+     * specification allows. Call {@link #clearParameters()} to reset them.
+     */
     @Override
     public void addBatch() throws SQLException {
         checkClosed();
@@ -208,9 +212,6 @@ public class AerospikePreparedStatement extends AerospikeStatement implements Pr
         List<Object> batchEntry = new ArrayList<>(sqlParameters.length);
         Collections.addAll(batchEntry, sqlParameters);
         batchParameters.add(batchEntry);
-
-        // Reset parameters for next batch entry
-        Arrays.fill(sqlParameters, null);
 
         logger.fine(() -> format("Added batch entry, total batches: %d", batchParameters.size()));
     }

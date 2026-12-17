@@ -646,6 +646,8 @@ ps.addBatch();
 int[] counts = ps.executeBatch(); // {1, 1, 1}
 ```
 
+`addBatch()` keeps the parameter values. Set only the values that change. Call `clearParameters()` to reset them.
+
 Batch UPDATE by primary key:
 
 ```java
@@ -686,9 +688,12 @@ Batch execution semantics:
   of a key that does not exist reports `0`.
 * An UPDATE or DELETE by `__key` also applies the remaining WHERE conditions, for example
   `WHERE __key = 'ssh' AND port = 22`. A record that does not match them is not changed and is not
-  counted, in a batch as with `executeUpdate()`.
+  counted. `executeUpdate()` follows the same rules.
 * An INSERT of an existing key fails, as INSERT creates new records only. Set
-  `batchSkipDuplicateKeys=true` to report such rows as `0` instead.
+  `batchSkipDuplicateKeys=true` to report such rows as `0` instead. This applies to `executeBatch()`
+  and to `executeUpdate()`.
+* Batch writes do not retry by default (`maxRetries=0`), because a retried write can be applied twice.
+  The `maxRetries` connection parameter also applies to batch writes.
 * All commands are parsed and converted to Aerospike requests before anything is sent. If a command
   cannot be converted, for example an INSERT with fewer values than columns, `executeBatch()` throws an
   `SQLException` and nothing is written.
@@ -699,6 +704,14 @@ Batch execution semantics:
   Writes reported as in doubt in the exception message may have been applied.
 * `executeLargeBatch()` is also supported, with the same semantics; on failure, use
   `BatchUpdateException.getLargeUpdateCounts()`.
+
+Errors of `executeUpdate()`: an INSERT, UPDATE or DELETE that fails for at least one record throws an
+`SQLException`. The driver tries every record before it throws, unless the whole batch request fails
+(for example, a timeout), which is reported as one failure. The SQLState is `23000` for a duplicate key and `HY000`
+for any other error. `getErrorCode()` returns the Aerospike result code, and the message states how
+many records were written. The cause is the `AerospikeException`. An UPDATE or DELETE of a key that
+does not exist, or of a record that does not match the remaining WHERE conditions, returns `0` and
+does not throw.
 
 ## Transactions
 **Note:** Wrapping multiple commands in a transaction requires Aerospike Database version 8.0+. Requires the namespace to be configured up with [`strong-consistency true`](https://aerospike.com/docs/server/operations/configure/consistency).

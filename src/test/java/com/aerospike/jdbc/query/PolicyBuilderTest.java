@@ -4,7 +4,10 @@ import com.aerospike.client.BatchDelete;
 import com.aerospike.client.BatchWrite;
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
+import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Operation;
+import com.aerospike.client.Txn;
+import com.aerospike.client.policy.BatchPolicy;
 import com.aerospike.client.exp.Expression;
 import com.aerospike.client.policy.BatchWritePolicy;
 import com.aerospike.client.policy.RecordExistsAction;
@@ -20,6 +23,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
 public class PolicyBuilderTest {
@@ -136,6 +140,44 @@ public class PolicyBuilderTest {
         Expression legacyFilter = policyBuilder.buildBatchDeletePolicy(delete).filterExp;
         assertEquals(legacyFilter, delete.toFilterExpression(true));
         assertNotEquals(legacyFilter, filterOf(delete));
+    }
+
+    @Test
+    public void testBatchParentPolicyWrite() throws SqlParseException {
+        IAerospikeClient client = StubClient.create();
+        client.getBatchParentPolicyWriteDefault().totalTimeout = 1234;
+        assertEquals(client.getBatchParentPolicyWriteDefault().maxRetries, 0);
+        assertEquals(client.getBatchPolicyDefault().maxRetries, 2);
+        PolicyBuilder builder = new PolicyBuilder(client);
+        AerospikeQuery query = parse("INSERT INTO jdbc (__key, int1) VALUES ('a', 1)");
+        Txn txn = new Txn();
+        query.setTxn(txn);
+
+        BatchPolicy write = builder.buildBatchParentPolicyWrite(query);
+        assertEquals(write.maxRetries, 0);
+        assertEquals(write.totalTimeout, 1234);
+        assertSame(write.txn, txn);
+
+        BatchPolicy read = builder.buildBatchPolicyDefault(query);
+        assertEquals(read.maxRetries, 2);
+        assertNotEquals(read.totalTimeout, 1234);
+        assertSame(read.txn, txn);
+    }
+
+    @Test
+    public void testBatchWriteSendKeyFromBatchPolicyDefault() {
+        IAerospikeClient client = StubClient.create();
+        client.getBatchPolicyDefault().sendKey = true;
+        PolicyBuilder builder = new PolicyBuilder(client);
+
+        assertTrue(builder.buildBatchCreateOnlyPolicy().sendKey);
+        assertTrue(builder.buildBatchUpdateOnlyPolicy((Expression) null).sendKey);
+        assertTrue(builder.buildBatchDeletePolicy((Expression) null).sendKey);
+
+        client.getBatchPolicyDefault().sendKey = false;
+        assertFalse(builder.buildBatchCreateOnlyPolicy().sendKey);
+        assertFalse(builder.buildBatchUpdateOnlyPolicy((Expression) null).sendKey);
+        assertFalse(builder.buildBatchDeletePolicy((Expression) null).sendKey);
     }
 
     private static Expression filterOf(AerospikeQuery query) {

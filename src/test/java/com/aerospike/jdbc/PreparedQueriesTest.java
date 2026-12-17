@@ -1,5 +1,7 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.AerospikeException;
+import com.aerospike.client.ResultCode;
 import com.aerospike.jdbc.util.TestRecord;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.AfterMethod;
@@ -24,6 +26,7 @@ import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
@@ -31,6 +34,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class PreparedQueriesTest {
 
@@ -68,6 +72,7 @@ public class PreparedQueriesTest {
     @BeforeMethod
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         PreparedStatement statement = null;
         int count;
         String query = testRecord.toPreparedInsertQuery();
@@ -93,6 +98,28 @@ public class PreparedQueriesTest {
             assertTrue(deleted > 0);
         } finally {
             closeQuietly(statement);
+        }
+    }
+
+    @Test
+    public void testPreparedInsertDuplicateKeyThrows() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int2) VALUES (?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, testRecord.getPrimaryKey());
+            statement.setInt(2, 77);
+            SQLException e = expectThrows(SQLException.class, statement::executeUpdate);
+            assertEquals(e.getSQLState(), "23000");
+            assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+            assertTrue(e.getMessage().contains("0 written"), e.getMessage());
+            assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+        }
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "SELECT int2 FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, testRecord.getPrimaryKey());
+            try (ResultSet resultSet = statement.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt("int2"), testRecord.getInt2());
+            }
         }
     }
 

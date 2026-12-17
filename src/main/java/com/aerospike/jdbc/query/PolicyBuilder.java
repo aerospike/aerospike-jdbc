@@ -98,6 +98,19 @@ public class PolicyBuilder {
         return writePolicy;
     }
 
+    /**
+     * Policy for a batch request of writes. It does not retry by default, because a retried write
+     * can be applied twice.
+     */
+    public BatchPolicy buildBatchParentPolicyWrite(AerospikeQuery query) {
+        BatchPolicy batchPolicy = new BatchPolicy(client.getBatchParentPolicyWriteDefault());
+        batchPolicy.txn = query.getTxn();
+        return batchPolicy;
+    }
+
+    /**
+     * Policy for a batch request of reads. Use {@link #buildBatchParentPolicyWrite} for writes.
+     */
     public BatchPolicy buildBatchPolicyDefault(AerospikeQuery query) {
         BatchPolicy batchPolicy = new BatchPolicy(client.getBatchPolicyDefault());
         batchPolicy.txn = query.getTxn();

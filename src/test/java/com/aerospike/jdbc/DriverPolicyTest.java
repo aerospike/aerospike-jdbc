@@ -25,11 +25,15 @@ import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class DriverPolicyTest {
 
@@ -68,6 +72,7 @@ public class DriverPolicyTest {
     @BeforeMethod
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         Statement statement = null;
         int count;
         String query = testRecord.toInsertQuery();
@@ -123,6 +128,24 @@ public class DriverPolicyTest {
         }
 
         throw new AssertionError("Expected AerospikeException(INDEX_NOTFOUND) to be thrown");
+    }
+
+    @Test
+    public void testNonWriteFailureHasSqlStateAndResetsState() throws SQLException {
+        setSetIndex(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeQuery(format("SELECT * FROM %s WHERE __key='%s'", TABLE_NAME,
+                    testRecord.getPrimaryKey())).close();
+            assertNotNull(statement.getResultSet());
+
+            SQLException e = expectThrows(SQLException.class,
+                    () -> statement.executeQuery(format("SELECT * FROM %s", TABLE_NAME)));
+            assertEquals(e.getErrorCode(), ResultCode.INDEX_NOTFOUND);
+            assertEquals(e.getSQLState(), "HY000");
+            assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+            assertNull(statement.getResultSet());
+            assertEquals(statement.getUpdateCount(), -1);
+        }
     }
 
     @Test

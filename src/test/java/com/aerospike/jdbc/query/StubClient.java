@@ -31,6 +31,7 @@ final class StubClient {
     static IAerospikeClient create(Handler handler) {
         WritePolicy writePolicy = new WritePolicy();
         BatchPolicy batchPolicy = new BatchPolicy();
+        BatchPolicy batchParentWritePolicy = BatchPolicy.WriteDefault();
         ScanPolicy scanPolicy = new ScanPolicy();
         QueryPolicy queryPolicy = new QueryPolicy();
         return (IAerospikeClient) Proxy.newProxyInstance(IAerospikeClient.class.getClassLoader(),
@@ -40,6 +41,8 @@ final class StubClient {
                             return writePolicy;
                         case "getBatchPolicyDefault":
                             return batchPolicy;
+                        case "getBatchParentPolicyWriteDefault":
+                            return batchParentWritePolicy;
                         case "getScanPolicyDefault":
                             return scanPolicy;
                         case "getQueryPolicyDefault":

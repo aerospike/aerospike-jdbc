@@ -4,6 +4,7 @@ import com.aerospike.client.AerospikeException;
 import com.aerospike.client.BatchDelete;
 import com.aerospike.client.BatchRecord;
 import com.aerospike.client.BatchWrite;
+import com.aerospike.client.Bin;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Key;
 import com.aerospike.client.Operation;
@@ -12,8 +13,10 @@ import com.aerospike.client.async.EventLoop;
 import com.aerospike.client.exp.Expression;
 import com.aerospike.client.listener.BatchOperateListListener;
 import com.aerospike.client.listener.DeleteListener;
+import com.aerospike.client.listener.RecordSequenceListener;
 import com.aerospike.client.listener.RecordListener;
 import com.aerospike.client.policy.BatchPolicy;
+import com.aerospike.client.policy.ScanPolicy;
 import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverPolicy;
@@ -24,6 +27,7 @@ import org.testng.annotations.Test;
 import java.lang.reflect.Method;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -33,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static java.sql.Statement.EXECUTE_FAILED;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
@@ -213,6 +218,67 @@ public class BatchPerformerTest {
         assertEquals(batches.get(), 1);
     }
 
+    @Test(timeOut = 10000)
+    public void testScanCommandFailureKeepsAerospikeExceptionCause() throws SqlParseException, SQLException {
+        AtomicInteger deletes = new AtomicInteger();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (StubClient.is(method, "scanAll", EventLoop.class, RecordSequenceListener.class, ScanPolicy.class,
+                    String.class, String.class, String[].class)) {
+                RecordSequenceListener listener = (RecordSequenceListener) args[1];
+                listener.onRecord(new Key("test", "jdbc", "a"), null);
+                listener.onRecord(new Key("test", "jdbc", "b"), null);
+                listener.onSuccess();
+                return null;
+            }
+            if (StubClient.is(method, "put", WritePolicy.class, Key.class, Bin[].class)) {
+                throw new AerospikeException(ResultCode.RECORD_TOO_BIG);
+            }
+            if (StubClient.is(method, "delete", WritePolicy.class, Key.class)) {
+                deletes.incrementAndGet();
+                throw new AerospikeException(ResultCode.KEY_NOT_FOUND_ERROR);
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        BatchUpdateException e = expectThrows(BatchUpdateException.class, () -> performer(client, true, statement)
+                .execute(commands("UPDATE jdbc SET int2=1 WHERE int1 > 0")));
+        assertEquals(e.getUpdateCounts(), new int[]{EXECUTE_FAILED});
+        assertEquals(e.getErrorCode(), ResultCode.RECORD_TOO_BIG);
+        assertEquals(e.getSQLState(), "HY000");
+        assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+        assertTrue(e.getMessage().contains("cause: " + e.getCause().getMessage()), e.getMessage());
+        assertFalse(e.getMessage().contains("WriteFailedException"), e.getMessage());
+        assertFalse(e.getMessage().contains("UPDATE failed:"), e.getMessage());
+
+        assertEquals(performer(client, true, statement).execute(commands("DELETE FROM jdbc WHERE int1 > 0")),
+                new int[]{0});
+        assertEquals(deletes.get(), 2);
+    }
+
+    @Test(timeOut = 10000)
+    public void testOperateUsesWriteParentPolicy() throws SqlParseException, SQLException {
+        List<BatchPolicy> policies = new ArrayList<>();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                policies.add((BatchPolicy) args[2]);
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (BatchRecord batchRecord : records) {
+                    batchRecord.resultCode = ResultCode.OK;
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, true);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        assertEquals(client.getBatchPolicyDefault().maxRetries, 2);
+
+        assertEquals(performer(client, true).execute(commands(INSERT_1, INSERT_2)), new int[]{1, 1});
+        assertEquals(policies.size(), 1);
+        assertEquals(policies.get(0).maxRetries, 0);
+    }
+
     private static boolean isBatchOperate(Method method) {
         return StubClient.is(method, "operate", EventLoop.class, BatchOperateListListener.class,
                 BatchPolicy.class, List.class);
@@ -224,13 +290,18 @@ public class BatchPerformerTest {
     }
 
     private static BatchPerformer performer(IAerospikeClient client, boolean batchOpsSupported) {
+        return performer(client, batchOpsSupported, null);
+    }
+
+    private static BatchPerformer performer(IAerospikeClient client, boolean batchOpsSupported,
+                                            Statement statement) {
         AerospikeVersion version = new AerospikeVersion(null) {
             @Override
             public boolean isBatchOpsSupported() {
                 return batchOpsSupported;
             }
         };
-        return new BatchPerformer(client, null, new DriverPolicy(new Properties()), version);
+        return new BatchPerformer(client, statement, new DriverPolicy(new Properties()), version);
     }
 
     private static List<BatchCommand> commands(String... sqls) throws SqlParseException {

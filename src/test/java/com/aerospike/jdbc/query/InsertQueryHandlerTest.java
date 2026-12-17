@@ -1,20 +1,37 @@
 package com.aerospike.jdbc.query;
 
+import com.aerospike.client.AerospikeException;
+import com.aerospike.client.BatchRecord;
 import com.aerospike.client.BatchWrite;
+import com.aerospike.client.Bin;
+import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.Key;
 import com.aerospike.client.Operation;
+import com.aerospike.client.ResultCode;
+import com.aerospike.client.Txn;
+import com.aerospike.client.async.EventLoop;
+import com.aerospike.client.listener.BatchOperateListListener;
+import com.aerospike.client.listener.WriteListener;
+import com.aerospike.client.policy.BatchPolicy;
 import com.aerospike.client.policy.BatchWritePolicy;
+import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
+import com.aerospike.jdbc.util.WriteFailedException;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.testng.annotations.Test;
 
+import java.lang.reflect.Method;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
@@ -153,6 +170,133 @@ public class InsertQueryHandlerTest {
         assertEquals(InsertQueryHandler.binValues(query, rows.get(1)), Arrays.asList(3L, 4L));
         assertEquals(InsertQueryHandler.getBinNames(query), Arrays.asList("a", "b"));
         assertEquals(rows.get(1), Arrays.asList(3L, "k2", 4L));
+    }
+
+    private static final String THREE_ROWS = "INSERT INTO jdbc (__key, int1) VALUES ('a', 1), ('b', 2), ('c', 3)";
+
+    @Test(timeOut = 10000)
+    public void testPutBatchCountsOnlyWrittenRecords() throws SqlParseException {
+        IAerospikeClient client = batchClient(ResultCode.OK, ResultCode.KEY_EXISTS_ERROR, ResultCode.OK);
+        Statement statement = StubConnection.statement(client);
+
+        WriteFailedException e = expectThrows(WriteFailedException.class,
+                () -> new InsertQueryHandler(client, statement).putBatch(parse(THREE_ROWS)));
+        assertEquals(e.getResultCode(), ResultCode.KEY_EXISTS_ERROR);
+        assertEquals(e.getSqlState(), "23000");
+        assertEquals(e.getWritten(), 2);
+    }
+
+    @Test(timeOut = 10000)
+    public void testPutBatchSkipsDuplicateKeysWithOption() throws SqlParseException {
+        IAerospikeClient client = batchClient(ResultCode.OK, ResultCode.KEY_EXISTS_ERROR, ResultCode.OK);
+        Properties properties = new Properties();
+        properties.setProperty("batchSkipDuplicateKeys", "true");
+        Statement statement = StubConnection.statement(client, true, properties);
+
+        assertEquals(new InsertQueryHandler(client, statement).putBatch(parse(THREE_ROWS)).getRight().intValue(), 2);
+    }
+
+    @Test(timeOut = 10000)
+    public void testPutBatchBatchLevelFailureThrows() throws SqlParseException {
+        AerospikeException timeout = new AerospikeException(ResultCode.TIMEOUT);
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                records.get(0).setError(ResultCode.TIMEOUT, true);
+                records.get(1).resultCode = ResultCode.OK;
+                ((BatchOperateListListener) args[1]).onFailure(timeout);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        WriteFailedException e = expectThrows(WriteFailedException.class,
+                () -> new InsertQueryHandler(client, statement)
+                        .putBatch(parse("INSERT INTO jdbc (__key, int1) VALUES ('a', 1), ('b', 2)")));
+        assertEquals(e.getResultCode(), ResultCode.TIMEOUT);
+        assertEquals(e.getSqlState(), "HY000");
+        assertEquals(e.getWritten(), 1);
+        assertSame(e.getCause(), timeout);
+    }
+
+    @Test(timeOut = 10000)
+    public void testPutBatchUsesWriteParentPolicy() throws SqlParseException {
+        List<BatchPolicy> policies = new ArrayList<>();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                policies.add((BatchPolicy) args[2]);
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (BatchRecord batchRecord : records) {
+                    batchRecord.resultCode = ResultCode.OK;
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, true);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        assertEquals(client.getBatchPolicyDefault().maxRetries, 2);
+        Statement statement = StubConnection.statement(client);
+        AerospikeQuery query = parse(THREE_ROWS);
+        Txn txn = new Txn();
+        query.setTxn(txn);
+
+        assertEquals(new InsertQueryHandler(client, statement).putBatch(query).getRight().intValue(), 3);
+        assertEquals(policies.size(), 1);
+        assertEquals(policies.get(0).maxRetries, 0);
+        assertSame(policies.get(0).txn, txn);
+    }
+
+    @Test(timeOut = 10000)
+    public void testPutConsecutivelyDuplicateKey() throws SqlParseException {
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (StubClient.is(method, "put", EventLoop.class, WriteListener.class, WritePolicy.class, Key.class,
+                    Bin[].class)) {
+                WriteListener listener = (WriteListener) args[1];
+                if (((Key) args[3]).userKey.toString().equals("b")) {
+                    listener.onFailure(new AerospikeException(ResultCode.KEY_EXISTS_ERROR));
+                } else {
+                    listener.onSuccess((Key) args[3]);
+                }
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+
+        Properties properties = new Properties();
+        properties.setProperty("batchSkipDuplicateKeys", "true");
+        Statement skipStatement = StubConnection.statement(client, false, properties);
+        assertEquals(new InsertQueryHandler(client, skipStatement).execute(parse(THREE_ROWS)).getRight().intValue(), 2);
+
+        Statement statement = StubConnection.statement(client, false, new Properties());
+        WriteFailedException e = expectThrows(WriteFailedException.class,
+                () -> new InsertQueryHandler(client, statement).execute(parse(THREE_ROWS)));
+        assertEquals(e.getResultCode(), ResultCode.KEY_EXISTS_ERROR);
+        assertEquals(e.getSqlState(), "23000");
+        assertEquals(e.getWritten(), 2);
+        assertNotNull(e.getMessage());
+    }
+
+    private static IAerospikeClient batchClient(int... resultCodes) {
+        return StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (int i = 0; i < records.size(); i++) {
+                    records.get(i).resultCode = resultCodes[i];
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, false);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private static boolean isBatchOperate(Method method) {
+        return StubClient.is(method, "operate", EventLoop.class, BatchOperateListListener.class,
+                BatchPolicy.class, List.class);
     }
 
     private static AerospikeQuery parse(String sql) throws SqlParseException {
