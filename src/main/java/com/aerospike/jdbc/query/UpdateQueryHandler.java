@@ -16,7 +16,7 @@ import com.aerospike.jdbc.model.Pair;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.Collection;
+import java.util.Optional;
 import java.util.logging.Logger;
 
 public class UpdateQueryHandler extends BaseQueryHandler {
@@ -29,14 +29,20 @@ public class UpdateQueryHandler extends BaseQueryHandler {
 
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
-        Collection<Object> keyObjects = query.getPrimaryKeys();
-        final Bin[] bins = getBins(query);
-        final WritePolicy writePolicy = policyBuilder.buildUpdateOnlyPolicy(query);
-        if (!keyObjects.isEmpty()) {
+        Optional<KeyedTargets> keyedTargets = KeyedTargets.of(query);
+        if (keyedTargets.isPresent()) {
+            KeyedTargets targets = keyedTargets.get();
+            if (targets.isEmpty()) {
+                logger.info("UPDATE primary key: no matching keys");
+                return new Pair<>(emptyRecordSet(query), 0);
+            }
             logger.info("UPDATE primary key");
-            FutureWriteListener listener = new FutureWriteListener(keyObjects.size());
-            for (Object keyObject : keyObjects) {
-                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(keyObject));
+            final Bin[] bins = getBins(query);
+            FutureWriteListener listener = new FutureWriteListener(targets.size());
+            for (KeyedTargets.Target target : targets.targets()) {
+                WritePolicy writePolicy = targets.policy(target.getFilter(),
+                        filter -> policyBuilder.buildUpdateByKeyPolicy(query, filter));
+                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(target.getKey()));
                 try {
                     client.put(EventLoopProvider.getEventLoop(), listener, writePolicy, key, bins);
                 } catch (AerospikeException e) {
@@ -47,6 +53,8 @@ public class UpdateQueryHandler extends BaseQueryHandler {
             return new Pair<>(emptyRecordSet(query), getUpdateCount(listener.getTotal()));
         } else {
             logger.info("UPDATE scan");
+            final Bin[] bins = getBins(query);
+            final WritePolicy writePolicy = policyBuilder.buildUpdateOnlyPolicy(query);
             RecordSetRecordSequenceListener listener = new RecordSetRecordSequenceListener(config.getDriverPolicy());
             ScanPolicy scanPolicy = policyBuilder.buildScanPolicy(query);
             scanPolicy.includeBinData = false;

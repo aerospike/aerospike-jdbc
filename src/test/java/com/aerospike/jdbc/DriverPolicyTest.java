@@ -28,6 +28,7 @@ import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 public class DriverPolicyTest {
@@ -82,6 +83,8 @@ public class DriverPolicyTest {
     @AfterMethod
     public void tearDown() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        // Other tests on this set expect the set index to be off.
+        setSetIndex(false);
         Statement statement = null;
         String query = format("DELETE FROM %s", TABLE_NAME);
         try {
@@ -96,11 +99,8 @@ public class DriverPolicyTest {
     @Test
     public void testRefuseScan() throws SQLException {
         String query = format("SELECT * FROM %s", TABLE_NAME);
-        String setIndexCommand = "set-config:context=namespace;id=%s;set=%s;enable-index=%s";
 
-        // Enable set index
-        Info.request(client.getInfoPolicyDefault(), client.getCluster().getRandomNode(),
-                format(setIndexCommand, NAMESPACE, TABLE_NAME, "true"));
+        setSetIndex(true);
 
         Statement statement = connection.createStatement();
         ResultSet resultSet = statement.executeQuery(query);
@@ -110,9 +110,7 @@ public class DriverPolicyTest {
         closeQuietly(statement);
         closeQuietly(resultSet);
 
-        // Disable set index
-        Info.request(client.getInfoPolicyDefault(), client.getCluster().getRandomNode(),
-                format(setIndexCommand, NAMESPACE, TABLE_NAME, "false"));
+        setSetIndex(false);
 
         statement = connection.createStatement();
         try {
@@ -138,5 +136,60 @@ public class DriverPolicyTest {
 
         closeQuietly(statement);
         closeQuietly(resultSet);
+    }
+
+    @Test
+    public void testContradictoryKeysDoNotScan() throws SQLException {
+        // Without a set index, refuseScan rejects every scan, so a scan here would fail the test.
+        setSetIndex(false);
+        String key = testRecord.getPrimaryKey();
+        String contradiction = format("__key='%s' AND __key='zz'", key);
+        String chain = format("__key='%s' AND __key='zz' AND __key='%s'", key, key);
+
+        try (Statement statement = connection.createStatement()) {
+            for (String where : new String[]{contradiction, chain}) {
+                try (ResultSet resultSet = statement.executeQuery(format("SELECT * FROM %s WHERE %s",
+                        TABLE_NAME, where))) {
+                    assertFalse(resultSet.next(), where);
+                }
+            }
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT count(*) FROM %s WHERE %s",
+                    TABLE_NAME, contradiction))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt(1), 0);
+                assertFalse(resultSet.next());
+            }
+
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s", TABLE_NAME, chain)), 0);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=99 WHERE %s", TABLE_NAME,
+                    contradiction)), 0);
+
+            statement.addBatch(format("UPDATE %s SET int2=99 WHERE %s", TABLE_NAME, chain));
+            statement.addBatch(format("DELETE FROM %s WHERE %s", TABLE_NAME, contradiction));
+            assertEquals(statement.executeBatch(), new int[]{0, 0});
+
+            try (ResultSet resultSet = statement.executeQuery(format("EXPLAIN SELECT * FROM %s WHERE %s",
+                    TABLE_NAME, contradiction))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getString("COMMAND_TYPE"), "key_query");
+                assertEquals(resultSet.getInt("COUNT"), 0);
+                assertFalse(resultSet.next());
+            }
+        }
+        assertEquals(selectInt2(key), testRecord.getInt2());
+    }
+
+    private static int selectInt2(String key) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT int2 FROM %s WHERE __key='%s'",
+                     TABLE_NAME, key))) {
+            assertTrue(resultSet.next(), "record " + key + " must exist");
+            return resultSet.getInt("int2");
+        }
+    }
+
+    private static void setSetIndex(boolean enabled) {
+        Info.request(client.getInfoPolicyDefault(), client.getCluster().getRandomNode(),
+                format("set-config:context=namespace;id=%s;set=%s;enable-index=%s", NAMESPACE, TABLE_NAME, enabled));
     }
 }

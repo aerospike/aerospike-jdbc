@@ -5,14 +5,20 @@ import com.aerospike.client.BatchWrite;
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
 import com.aerospike.client.Operation;
+import com.aerospike.client.exp.Expression;
 import com.aerospike.client.policy.RecordExistsAction;
 import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.testng.annotations.Test;
 
+import java.util.List;
+
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 public class PolicyBuilderTest {
@@ -20,23 +26,103 @@ public class PolicyBuilderTest {
     private final PolicyBuilder policyBuilder = new PolicyBuilder(StubClient.create());
 
     @Test
-    public void testEmulatedBatchPolicyFailsOnFilteredOut() throws SqlParseException {
+    public void testKeyedPoliciesUseTheGivenFilter() throws SqlParseException {
         AerospikeQuery update = parse("UPDATE jdbc SET int2=1 WHERE __key='k' AND int1=5");
         AerospikeQuery delete = parse("DELETE FROM jdbc WHERE __key='k' AND int1=5");
-        Key key = new Key("test", "jdbc", "k");
+        Expression filter = filterOf(update);
+        assertEquals(filter, parse("DELETE FROM jdbc WHERE int1=5").toFilterExpression(true));
 
-        BatchWrite write = new BatchWrite(policyBuilder.buildBatchUpdateOnlyPolicy(), key,
+        assertEquals(policyBuilder.buildUpdateByKeyPolicy(update, filter).filterExp, filter);
+        assertEquals(policyBuilder.buildBatchUpdateOnlyPolicy(filter).filterExp, filter);
+        assertEquals(policyBuilder.buildBatchReadPolicy(filter).filterExp, filter);
+        assertEquals(policyBuilder.buildDeleteByKeyPolicy(delete, filter).filterExp, filter);
+        assertEquals(policyBuilder.buildBatchDeletePolicy(filter).filterExp, filter);
+    }
+
+    @Test
+    public void testKeyedPoliciesWithoutFilter() throws SqlParseException {
+        // The key conditions are decided by the driver: no key filter rejects records stored without their key.
+        AerospikeQuery update = parse("UPDATE jdbc SET int2=1 WHERE __key IN ('a', 'b') AND __key <> 'b'");
+        AerospikeQuery delete = parse("DELETE FROM jdbc WHERE __key IN ('a', 'b') AND __key <> 'b'");
+        assertNull(filterOf(update));
+
+        assertNull(policyBuilder.buildUpdateByKeyPolicy(update, null).filterExp);
+        assertNull(policyBuilder.buildBatchUpdateOnlyPolicy((Expression) null).filterExp);
+        assertNull(policyBuilder.buildBatchReadPolicy((Expression) null).filterExp);
+        assertNull(policyBuilder.buildDeleteByKeyPolicy(delete, null).filterExp);
+        assertNull(policyBuilder.buildBatchDeletePolicy((Expression) null).filterExp);
+    }
+
+    @Test
+    public void testSingleRecordKeyedPoliciesFailOnFilteredOut() throws SqlParseException {
+        AerospikeQuery update = parse("UPDATE jdbc SET int2=1 WHERE __key='k' AND int1=5");
+        AerospikeQuery delete = parse("DELETE FROM jdbc WHERE __key='k' AND int1=5");
+
+        WritePolicy updatePolicy = policyBuilder.buildUpdateByKeyPolicy(update, filterOf(update));
+        assertTrue(updatePolicy.failOnFilteredOut);
+        assertEquals(updatePolicy.recordExistsAction, RecordExistsAction.UPDATE_ONLY);
+        assertTrue(policyBuilder.buildDeleteByKeyPolicy(delete, filterOf(delete)).failOnFilteredOut);
+        assertTrue(policyBuilder.buildDeleteByKeyPolicy(delete, null).failOnFilteredOut);
+
+        // The scan path keeps the plain update-only policy.
+        WritePolicy scanUpdatePolicy = policyBuilder.buildUpdateOnlyPolicy(update);
+        assertFalse(scanUpdatePolicy.failOnFilteredOut);
+        assertNull(scanUpdatePolicy.filterExp);
+    }
+
+    @Test
+    public void testEmulatedBatchPolicyFailsOnFilteredOut() throws SqlParseException {
+        AerospikeQuery update = parse("UPDATE jdbc SET int2=1 WHERE __key='k' AND int1=5");
+        Key key = new Key("test", "jdbc", "k");
+        Expression filter = filterOf(update);
+        assertNotNull(filter);
+
+        BatchWrite write = new BatchWrite(policyBuilder.buildBatchUpdateOnlyPolicy(filter), key,
                 new Operation[]{Operation.put(new Bin("int2", 1))});
         WritePolicy writePolicy = policyBuilder.buildWritePolicy(write, update);
         assertTrue(writePolicy.failOnFilteredOut);
-        assertEquals(writePolicy.filterExp, write.policy.filterExp);
+        assertEquals(writePolicy.filterExp, filter);
         assertEquals(writePolicy.recordExistsAction, RecordExistsAction.UPDATE_ONLY);
 
-        BatchDelete batchDelete = new BatchDelete(policyBuilder.buildBatchDeletePolicy(delete), key);
-        writePolicy = policyBuilder.buildWritePolicy(batchDelete, delete);
+        BatchDelete delete = new BatchDelete(policyBuilder.buildBatchDeletePolicy(filter), key);
+        writePolicy = policyBuilder.buildWritePolicy(delete, update);
         assertTrue(writePolicy.failOnFilteredOut);
-        assertNotNull(writePolicy.filterExp);
-        assertEquals(writePolicy.filterExp, batchDelete.policy.filterExp);
+        assertEquals(writePolicy.filterExp, filter);
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testLegacyWritePolicy() throws SqlParseException, NoSuchMethodException {
+        assertTrue(PolicyBuilder.class.getMethod("buildWritePolicy", AerospikeQuery.class)
+                .isAnnotationPresent(Deprecated.class));
+
+        AerospikeQuery delete = parse("DELETE FROM jdbc WHERE __key='a' AND int1=1");
+        WritePolicy legacy = policyBuilder.buildWritePolicy(delete);
+        assertEquals(legacy.filterExp, delete.toFilterExpression(true));
+        assertNotEquals(legacy.filterExp, policyBuilder.buildDeleteByKeyPolicy(delete, filterOf(delete)).filterExp);
+        assertFalse(legacy.failOnFilteredOut);
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testLegacyBatchReadPolicy() throws SqlParseException, NoSuchMethodException {
+        assertTrue(PolicyBuilder.class.getMethod("buildBatchReadPolicy", AerospikeQuery.class)
+                .isAnnotationPresent(Deprecated.class));
+
+        // As in 2.1.7: every key condition is left out of the filter.
+        AerospikeQuery select = parse("SELECT * FROM jdbc WHERE __key='a' AND int1=1");
+        assertEquals(policyBuilder.buildBatchReadPolicy(select).filterExp, select.toFilterExpression(false));
+        assertEquals(policyBuilder.buildBatchReadPolicy(select).filterExp,
+                parse("SELECT * FROM jdbc WHERE int1=1").toFilterExpression(true));
+        assertNull(policyBuilder.buildBatchReadPolicy(
+                parse("SELECT * FROM jdbc WHERE __key IN ('a', 'b') AND __key <> 'b'")).filterExp);
+    }
+
+    private static Expression filterOf(AerospikeQuery query) {
+        List<KeyedTargets.Target> targets = KeyedTargets.of(query)
+                .orElseThrow(AssertionError::new).targets();
+        assertEquals(targets.size(), 1);
+        return targets.get(0).getFilter();
     }
 
     private static AerospikeQuery parse(String sql) throws SqlParseException {

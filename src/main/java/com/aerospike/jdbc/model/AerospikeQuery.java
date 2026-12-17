@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 import static com.aerospike.jdbc.util.Constants.DEFAULT_SCHEMA_NAME;
 import static com.aerospike.jdbc.util.Constants.PRIMARY_KEY_COLUMN_NAME;
@@ -175,6 +176,14 @@ public class AerospikeQuery {
             return predicate.getPrimaryKeys();
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * The primary keys the WHERE clause restricts the records to, or empty if it does not restrict the key.
+     * A present but empty collection means that no record can match.
+     */
+    public Optional<Collection<Object>> primaryKeyRestriction() {
+        return predicate == null ? Optional.empty() : predicate.primaryKeyRestriction();
     }
 
     public boolean isPrimaryKeyOnly() {

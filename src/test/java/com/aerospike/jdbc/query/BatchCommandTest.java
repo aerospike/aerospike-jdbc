@@ -10,8 +10,10 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertTrue;
 
 public class BatchCommandTest {
 
@@ -51,6 +53,20 @@ public class BatchCommandTest {
 
         assertNull(BatchCommand.of(update).getRows());
         assertNull(BatchCommand.of(delete).getRows());
+    }
+
+    @Test
+    public void testIsKeyed() throws SqlParseException {
+        assertTrue(BatchCommand.of(AerospikeQuery.parse("UPDATE jdbc SET int1=1 WHERE __key='k1'", null)).isKeyed());
+        assertTrue(BatchCommand.of(AerospikeQuery.parse("DELETE FROM jdbc WHERE __key IN ('k1', 'k2')", null))
+                .isKeyed());
+        // A contradiction addresses no record, but is still keyed.
+        assertTrue(BatchCommand.of(AerospikeQuery.parse("DELETE FROM jdbc WHERE __key='k1' AND __key='k2'", null))
+                .isKeyed());
+        assertFalse(BatchCommand.of(AerospikeQuery.parse("DELETE FROM jdbc WHERE int1=1", null)).isKeyed());
+        assertFalse(BatchCommand.of(AerospikeQuery.parse("DELETE FROM jdbc WHERE __key='k1' OR int1=1", null))
+                .isKeyed());
+        assertFalse(BatchCommand.of(AerospikeQuery.parse("DELETE FROM jdbc", null)).isKeyed());
     }
 
     @Test

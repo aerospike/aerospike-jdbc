@@ -1,11 +1,15 @@
 package com.aerospike.jdbc.query;
 
 import com.aerospike.client.AerospikeException;
+import com.aerospike.client.BatchDelete;
+import com.aerospike.client.BatchRecord;
+import com.aerospike.client.BatchWrite;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Key;
 import com.aerospike.client.Operation;
 import com.aerospike.client.ResultCode;
 import com.aerospike.client.async.EventLoop;
+import com.aerospike.client.exp.Expression;
 import com.aerospike.client.listener.BatchOperateListListener;
 import com.aerospike.client.listener.DeleteListener;
 import com.aerospike.client.listener.RecordListener;
@@ -29,6 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static java.sql.Statement.EXECUTE_FAILED;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -78,17 +84,16 @@ public class BatchPerformerTest {
 
     @Test(timeOut = 10000)
     public void testEmulatedBatchFilteredOut() throws SqlParseException, SQLException {
-        List<WritePolicy> updatePolicies = new ArrayList<>();
-        List<WritePolicy> deletePolicies = new ArrayList<>();
+        List<WritePolicy> policies = new ArrayList<>();
         IAerospikeClient client = StubClient.create((method, args) -> {
             if (isSingleOperate(method)) {
-                updatePolicies.add((WritePolicy) args[2]);
+                policies.add((WritePolicy) args[2]);
                 ((RecordListener) args[1]).onFailure(new AerospikeException(ResultCode.FILTERED_OUT));
                 return null;
             }
             if (StubClient.is(method, "delete", EventLoop.class, DeleteListener.class, WritePolicy.class,
                     Key.class)) {
-                deletePolicies.add((WritePolicy) args[2]);
+                policies.add((WritePolicy) args[2]);
                 ((DeleteListener) args[1]).onFailure(new AerospikeException(ResultCode.FILTERED_OUT));
                 return null;
             }
@@ -99,11 +104,113 @@ public class BatchPerformerTest {
                 "UPDATE jdbc SET int2=1 WHERE __key='k' AND int1=5",
                 "DELETE FROM jdbc WHERE __key='k2' AND int1=5"));
         assertEquals(counts, new int[]{0, 0});
-        assertEquals(updatePolicies.size(), 1);
-        assertEquals(deletePolicies.size(), 1);
-        assertTrue(updatePolicies.get(0).failOnFilteredOut);
-        assertTrue(deletePolicies.get(0).failOnFilteredOut);
-        assertNotNull(deletePolicies.get(0).filterExp);
+        assertEquals(policies.size(), 2);
+        for (WritePolicy policy : policies) {
+            assertTrue(policy.failOnFilteredOut);
+            assertNotNull(policy.filterExp);
+        }
+    }
+
+    @Test(timeOut = 10000)
+    public void testKeyedUpdateBatchRecordFilter() throws SqlParseException, SQLException {
+        List<BatchRecord> captured = new ArrayList<>();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (BatchRecord batchRecord : records) {
+                    batchRecord.resultCode = ResultCode.OK;
+                    captured.add(batchRecord);
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, true);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+
+        List<BatchCommand> commands = commands(
+                "UPDATE jdbc SET int2=1 WHERE __key='k1' AND int1=5",
+                "UPDATE jdbc SET int2=1 WHERE __key='k2'");
+        assertEquals(performer(client, true).execute(commands), new int[]{1, 1});
+
+        assertEquals(captured.size(), 2);
+        Expression expected = AerospikeQuery.parse("DELETE FROM jdbc WHERE int1=5", null).toFilterExpression(true);
+        assertNotNull(expected);
+        assertEquals(((BatchWrite) captured.get(0)).policy.filterExp, expected);
+        assertNull(((BatchWrite) captured.get(1)).policy.filterExp);
+    }
+
+    @Test(timeOut = 10000)
+    public void testKeyedBatchPerKeyFilters() throws SqlParseException, SQLException {
+        List<BatchRecord> captured = new ArrayList<>();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (BatchRecord batchRecord : records) {
+                    batchRecord.resultCode = ResultCode.OK;
+                    captured.add(batchRecord);
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, true);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+
+        String where = " WHERE __key IN ('k1', 'k2', 'k3', 'k4') AND __key <> 'k4' AND (__key = 'k1' OR int1 = 5)";
+        assertEquals(performer(client, true).execute(commands("UPDATE jdbc SET int2=1" + where,
+                "DELETE FROM jdbc" + where)), new int[]{3, 3});
+
+        Expression filter = AerospikeQuery.parse("DELETE FROM jdbc WHERE int1 = 5", null).toFilterExpression(true);
+        assertEquals(captured.size(), 6);
+        BatchWrite[] writes = {(BatchWrite) captured.get(0), (BatchWrite) captured.get(1),
+                (BatchWrite) captured.get(2)};
+        assertNull(writes[0].policy.filterExp);
+        assertEquals(writes[1].policy.filterExp, filter);
+        assertSame(writes[1].policy, writes[2].policy);
+        BatchDelete[] deletes = {(BatchDelete) captured.get(3), (BatchDelete) captured.get(4),
+                (BatchDelete) captured.get(5)};
+        assertNull(deletes[0].policy.filterExp);
+        assertEquals(deletes[1].policy.filterExp, filter);
+        assertSame(deletes[1].policy, deletes[2].policy);
+        assertEquals(deletes[2].key.userKey.toString(), "k3");
+    }
+
+    @Test(timeOut = 10000)
+    public void testKeyedCommandsWithoutMatchingKeys() throws SqlParseException, SQLException {
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            throw new UnsupportedOperationException(method.toString());
+        });
+        List<BatchCommand> commands = commands(
+                "UPDATE jdbc SET int2=1 WHERE __key IN ('k1', 'k2') AND __key > 'k9'",
+                "DELETE FROM jdbc WHERE __key='k1' AND __key <> 'k1'",
+                "DELETE FROM jdbc WHERE __key='k1' AND __key='k2'");
+        for (BatchCommand command : commands) {
+            assertTrue(command.isKeyed());
+        }
+        assertEquals(performer(client, true).execute(commands), new int[]{0, 0, 0});
+        assertEquals(performer(client, false).execute(commands), new int[]{0, 0, 0});
+    }
+
+    @Test(timeOut = 10000)
+    public void testKeyedCommandWithoutMatchingKeysDoesNotSplitBatch() throws SqlParseException, SQLException {
+        AtomicInteger batches = new AtomicInteger();
+        IAerospikeClient client = StubClient.create((method, args) -> {
+            if (isBatchOperate(method)) {
+                batches.incrementAndGet();
+                @SuppressWarnings("unchecked")
+                List<BatchRecord> records = (List<BatchRecord>) args[3];
+                for (BatchRecord batchRecord : records) {
+                    batchRecord.resultCode = ResultCode.OK;
+                }
+                ((BatchOperateListListener) args[1]).onSuccess(records, true);
+                return null;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        assertEquals(performer(client, true).execute(commands(INSERT_1,
+                "DELETE FROM jdbc WHERE __key='k3' AND __key='k4'", INSERT_2)), new int[]{1, 0, 1});
+        assertEquals(batches.get(), 1);
     }
 
     private static boolean isBatchOperate(Method method) {

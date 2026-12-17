@@ -42,6 +42,16 @@ public class QueryPredicateBoolean implements QueryPredicate {
     }
 
     @Override
+    public KeyedCondition bindKey(Object key) {
+        if (operator == OperatorBinary.AND) {
+            return left.bindKey(key).and(right.bindKey(key));
+        } else if (operator == OperatorBinary.OR) {
+            return left.bindKey(key).or(right.bindKey(key));
+        }
+        return KeyedCondition.residual(toFilterExpression(true));
+    }
+
+    @Override
     public Optional<Filter> toFilter(String binName) {
         if (isIndexable()) {
             // TODO: support range filters
@@ -69,10 +79,24 @@ public class QueryPredicateBoolean implements QueryPredicate {
 
     @Override
     public Collection<Object> getPrimaryKeys() {
-        if (operator == OperatorBinary.AND) {
-            return Stream.concat(left.getPrimaryKeys().stream(), right.getPrimaryKeys().stream())
-                    .collect(Collectors.toSet());
+        return primaryKeyRestriction().orElse(Collections.emptyList());
+    }
+
+    @Override
+    public Optional<Collection<Object>> primaryKeyRestriction() {
+        if (operator != OperatorBinary.AND) {
+            return Optional.empty();
         }
-        return Collections.emptyList();
+        Optional<Collection<Object>> leftKeys = left.primaryKeyRestriction();
+        Optional<Collection<Object>> rightKeys = right.primaryKeyRestriction();
+        if (!leftKeys.isPresent()) {
+            return rightKeys;
+        }
+        if (!rightKeys.isPresent()) {
+            return leftKeys;
+        }
+        // Both sides restrict the key: only the keys that satisfy both remain.
+        return Optional.of(Collections.unmodifiableList(
+                PrimaryKeySupport.intersect(leftKeys.get(), rightKeys.get())));
     }
 }

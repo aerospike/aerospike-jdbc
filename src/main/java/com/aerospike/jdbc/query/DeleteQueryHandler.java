@@ -15,7 +15,7 @@ import com.aerospike.jdbc.model.Pair;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.Collection;
+import java.util.Optional;
 import java.util.logging.Logger;
 
 public class DeleteQueryHandler extends BaseQueryHandler {
@@ -28,13 +28,19 @@ public class DeleteQueryHandler extends BaseQueryHandler {
 
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
-        Collection<Object> keyObjects = query.getPrimaryKeys();
-        final WritePolicy writePolicy = policyBuilder.buildWritePolicy(query);
-        if (!keyObjects.isEmpty()) {
+        Optional<KeyedTargets> keyedTargets = KeyedTargets.of(query);
+        if (keyedTargets.isPresent()) {
+            KeyedTargets targets = keyedTargets.get();
+            if (targets.isEmpty()) {
+                logger.info("DELETE primary key: no matching keys");
+                return new Pair<>(emptyRecordSet(query), 0);
+            }
             logger.info("DELETE primary key");
-            FutureDeleteListener listener = new FutureDeleteListener(keyObjects.size());
-            for (Object keyObject : keyObjects) {
-                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(keyObject));
+            FutureDeleteListener listener = new FutureDeleteListener(targets.size());
+            for (KeyedTargets.Target target : targets.targets()) {
+                WritePolicy writePolicy = targets.policy(target.getFilter(),
+                        filter -> policyBuilder.buildDeleteByKeyPolicy(query, filter));
+                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(target.getKey()));
                 try {
                     client.delete(EventLoopProvider.getEventLoop(), listener, writePolicy, key);
                 } catch (AerospikeException e) {

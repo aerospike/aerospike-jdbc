@@ -41,9 +41,10 @@ stores the key (the _userKey_) with the record only when the `sendKey=true`
 connection parameter is set (see [params](params.md)). Each record is addressed by
 its _digest_, a hash of the key (see the
 [Glossary](https://www.aerospike.com/docs/guide/glossary.html)), whether or not the
-key is stored. A query that reads records by `__key` with `=` or `IN` returns the
+key is stored. A query that addresses records by `__key` with `=` or `IN` returns the
 requested key in the `__key` column. Other queries return the stored key, or NULL for
-records written without `sendKey=true`.
+records written without `sendKey=true`. See [Filtering by `__key`](#filtering-by-__key)
+for how conditions on `__key` are evaluated.
 
 The examples below assume `sendKey=true` and `refuseScan=false`, for example
 `jdbc:aerospike:localhost:3000/test?sendKey=true&refuseScan=false`. With the default
@@ -194,6 +195,55 @@ SELECT * FROM port_list WHERE port BETWEEN 100 AND 200;
 | snmptrap | Simple Network Management Protocol Trap(SNMPTRAP)   | 162  |
 | ntp      | Network Time Protocol used for time synchronization | 123  |
 
+### Filtering by `__key`
+A `WHERE` clause that restricts `__key` with `=` or `IN`, alone or combined with other conditions
+by `AND`, addresses the records directly by their keys, without a scan. This applies to SELECT,
+`SELECT COUNT(*)`, UPDATE and DELETE, and to UPDATE and DELETE in a batch.
+
+```sql
+SELECT * FROM port_list WHERE __key IN ("ntp", "snmp", "ror") AND __key <> "ror";
+```
+
+| __key | description                                         | port |
+|-------|-----------------------------------------------------|------|
+| ntp   | Network Time Protocol used for time synchronization | 123  |
+| snmp  | Simple Network Management Protocol (SNMP)           | 161  |
+
+```sql
+SELECT * FROM port_list WHERE __key IN ("ror", "dis", "ntp") AND (__key = "ror" OR port = 3000);
+```
+
+| __key | description                              | port |
+|-------|------------------------------------------|------|
+| ror   | Ruby on Rails development default        | 3000 |
+| dis   | Distributed Interactive Simulation (DIS) | 3000 |
+
+```sql
+SELECT COUNT(*) FROM port_list WHERE __key IN ("ntp", "snmp") AND port < 150;
+```
+
+| COUNT(*) |
+|----------|
+| 1        |
+
+* The driver evaluates the other conditions on `__key` for each addressed key itself, also inside
+  `NOT` and `OR`: `=`, `<>` and `IN` for any key, and `<`, `<=`, `>`, `>=` and `BETWEEN` for string
+  and integer keys. These conditions work without `sendKey=true`. Strings are compared by their
+  UTF-8 bytes, as on the server.
+* A comparison of the key with a value of another type, such as `__key <> 5` on a string key,
+  matches no record.
+* The server applies the remaining conditions on bins to each addressed record.
+* `__key LIKE` and `__key IS [NOT] NULL` check the key stored with the record. For records written
+  without `sendKey=true`, `__key LIKE` and `__key IS NOT NULL` never match and `__key IS NULL` always
+  matches.
+* A `WHERE` clause that no addressed key can satisfy, such as `__key = 'a' AND __key = 'b'`, reads and
+  changes nothing and does not scan the set.
+* Without an `=` or `IN` restriction on `__key`, for example `WHERE __key > 'a'`,
+  `WHERE __key = 'a' OR __key = 'b'` (use `IN` instead) or `WHERE __key = 'a' OR port = 22`, the
+  records are not addressed by key. The driver runs a scan or a secondary index query, and the server
+  checks the conditions on `__key` against the stored key. For records written without `sendKey=true`,
+  these conditions never match, except `__key IS NULL`.
+
 ### Secondary Indexes
 
 [Secondary indexes](https://docs.aerospike.com/server/guide/queries)
@@ -232,7 +282,9 @@ Explains the way a SELECT query will be executed, including information about th
 #### command_type
 This states what type of query is being used.
 
-* `key_query` is a batch-read with one or more keys.
+* `key_query` is a read of the records addressed by `__key` with `=` or `IN` (see
+  [Filtering by `__key`](#filtering-by-__key)). `count` is the number of addressed keys left after
+  the driver evaluates the other conditions on `__key`; it is 0 if no key can match.
 * `pi_query` for a scan (AKA primary index query).
 * `set_query` is a scan on a set with a set index (AKA set index query).
 * `si_query` is any kind of secondary index query (on a bin index or an expression index).
@@ -547,6 +599,9 @@ The JDBC driver supports [PreparedStatement](https://docs.oracle.com/javase/8/do
 with `?` parameter placeholders. Batch INSERT, UPDATE and DELETE operations are also supported
 using `addBatch()` and `executeBatch()`.
 
+Each set of parameter values is one row. A `java.util.List` or `java.sql.Array` parameter value is
+stored as a list bin; it never expands into several rows.
+
 Parameterized INSERT:
 
 ```java
@@ -619,15 +674,19 @@ int[] counts = stmt.executeBatch(); // {1, 1, 1}
 ```
 
 Batch execution semantics:
-* INSERT statements, and UPDATE/DELETE statements filtered by `__key` with `=` or `IN`, are sent
-  to the database as Aerospike batch requests. Other statements (UPDATE/DELETE without such a
-  primary key filter, TRUNCATE TABLE, CREATE INDEX, DROP INDEX) are executed one by one in order.
+* INSERT statements, and UPDATE/DELETE statements that address records by `__key` with `=` or `IN`
+  (see [Filtering by `__key`](#filtering-by-__key)), are sent to the database as Aerospike batch
+  requests. Other statements (other UPDATE/DELETE statements, TRUNCATE TABLE, CREATE INDEX,
+  DROP INDEX) are executed one by one in order.
   SELECT and EXPLAIN statements cannot be executed in a batch.
 * Aerospike Database versions before 6.0 do not support batch writes. On those servers, the driver
   sends a single-record command for each record instead, with the same update counts.
 * Commands are applied in order; commands that touch the same key are never reordered.
 * The update count of each command is the number of affected records. An UPDATE or DELETE
   of a key that does not exist reports `0`.
+* An UPDATE or DELETE by `__key` also applies the remaining WHERE conditions, for example
+  `WHERE __key = 'ssh' AND port = 22`. A record that does not match them is not changed and is not
+  counted, in a batch as with `executeUpdate()`.
 * An INSERT of an existing key fails, as INSERT creates new records only. Set
   `batchSkipDuplicateKeys=true` to report such rows as `0` instead.
 * All commands are parsed and converted to Aerospike requests before anything is sent. If a command

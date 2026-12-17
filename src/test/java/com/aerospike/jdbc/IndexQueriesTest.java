@@ -140,4 +140,36 @@ public class IndexQueriesTest extends JdbcBaseTest {
             closeQuietly(resultSet);
         }
     }
+
+    @Test
+    public void testExplainKeyQueryWithSecondaryIndex() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("CREATE INDEX int1_explain_idx ON %s (int1)", TABLE_NAME)), 1);
+            try {
+                String indexed = format("int1=%d", testRecord.getInt1());
+                assertEquals(explainCommandType(statement, indexed), "si_query");
+                // SELECT reads records addressed by key by key, and EXPLAIN must report the same.
+                String keyed = format("__key='%s' AND %s", testRecord.getPrimaryKey(), indexed);
+                assertEquals(explainCommandType(statement, keyed), "key_query");
+                try (ResultSet resultSet = statement.executeQuery(format("SELECT int1 FROM %s WHERE %s",
+                        TABLE_NAME, keyed))) {
+                    assertTrue(resultSet.next());
+                    assertEquals(resultSet.getInt("int1"), testRecord.getInt1());
+                    assertFalse(resultSet.next());
+                }
+            } finally {
+                statement.executeUpdate(format("DROP INDEX int1_explain_idx ON %s", TABLE_NAME));
+            }
+        }
+    }
+
+    private static String explainCommandType(Statement statement, String where) throws SQLException {
+        try (ResultSet resultSet = statement.executeQuery(format("EXPLAIN SELECT * FROM %s WHERE %s",
+                TABLE_NAME, where))) {
+            assertTrue(resultSet.next());
+            String commandType = resultSet.getString("COMMAND_TYPE");
+            assertFalse(resultSet.next());
+            return commandType;
+        }
+    }
 }

@@ -118,25 +118,28 @@ public class BatchPerformer {
             case INSERT:
                 List<String> binNames = InsertQueryHandler.getBinNames(query);
                 BatchWritePolicy createOnlyPolicy = policyBuilder.buildBatchCreateOnlyPolicy();
-                for (List<Object> row : command.getRows()) {
-                    // toBatchWrite removes the primary key value from the list it is given.
-                    records.add(InsertQueryHandler.toBatchWrite(query, binNames, new ArrayList<>(row),
-                            createOnlyPolicy));
+                List<List<Object>> rows = command.getRows();
+                for (int r = 0; r < rows.size(); r++) {
+                    records.add(InsertQueryHandler.toBatchWrite(query, r, binNames, rows.get(r), createOnlyPolicy));
                 }
                 break;
 
             case UPDATE:
                 Operation[] operations = buildUpdateOperations(query);
-                BatchWritePolicy updateOnlyPolicy = policyBuilder.buildBatchUpdateOnlyPolicy();
-                for (Object primaryKey : query.getPrimaryKeys()) {
-                    records.add(new BatchWrite(updateOnlyPolicy, buildKey(query, primaryKey), operations));
+                KeyedTargets updateTargets = keyedTargets(query);
+                for (KeyedTargets.Target target : updateTargets.targets()) {
+                    BatchWritePolicy policy = updateTargets.policy(target.getFilter(),
+                            policyBuilder::buildBatchUpdateOnlyPolicy);
+                    records.add(new BatchWrite(policy, buildKey(query, target.getKey()), operations));
                 }
                 break;
 
             case DELETE:
-                BatchDeletePolicy deletePolicy = policyBuilder.buildBatchDeletePolicy(query);
-                for (Object primaryKey : query.getPrimaryKeys()) {
-                    records.add(new BatchDelete(deletePolicy, buildKey(query, primaryKey)));
+                KeyedTargets deleteTargets = keyedTargets(query);
+                for (KeyedTargets.Target target : deleteTargets.targets()) {
+                    BatchDeletePolicy policy = deleteTargets.policy(target.getFilter(),
+                            policyBuilder::buildBatchDeletePolicy);
+                    records.add(new BatchDelete(policy, buildKey(query, target.getKey())));
                 }
                 break;
 
@@ -145,6 +148,10 @@ public class BatchPerformer {
                         command.getQueryType()));
         }
         return records;
+    }
+
+    private static KeyedTargets keyedTargets(AerospikeQuery query) {
+        return KeyedTargets.of(query).orElseThrow(() -> new IllegalStateException("Not a keyed command"));
     }
 
     private Operation[] buildUpdateOperations(AerospikeQuery query) {

@@ -4,6 +4,7 @@ import com.aerospike.client.BatchDelete;
 import com.aerospike.client.BatchRecord;
 import com.aerospike.client.BatchWrite;
 import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.exp.Expression;
 import com.aerospike.client.policy.BatchDeletePolicy;
 import com.aerospike.client.policy.BatchPolicy;
 import com.aerospike.client.policy.BatchReadPolicy;
@@ -43,10 +44,50 @@ public class PolicyBuilder {
         return scanPolicy;
     }
 
+    /**
+     * Legacy write policy of 2.1.7, retained only for compatibility. It applies the full WHERE clause,
+     * including the key conditions, as a filter, and does not report filtered-out records as failures.
+     * The driver no longer calls it, so overriding it has no effect.
+     *
+     * @deprecated Not suitable for keyed UPDATE or DELETE. Use {@link #buildUpdateByKeyPolicy},
+     * {@link #buildDeleteByKeyPolicy} or the batch policy builders instead.
+     */
+    @Deprecated
     public WritePolicy buildWritePolicy(AerospikeQuery query) {
         WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
         writePolicy.filterExp = query.toFilterExpression(true);
         writePolicy.txn = query.getTxn();
+        return writePolicy;
+    }
+
+    /**
+     * Policy for a DELETE of a record addressed by its primary key.
+     * A record that does not match the filter fails with {@code FILTERED_OUT}.
+     *
+     * @param query  the DELETE query
+     * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
+     * @return the write policy
+     */
+    public WritePolicy buildDeleteByKeyPolicy(AerospikeQuery query, Expression filter) {
+        WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
+        writePolicy.txn = query.getTxn();
+        writePolicy.filterExp = filter;
+        writePolicy.failOnFilteredOut = true;
+        return writePolicy;
+    }
+
+    /**
+     * Policy for an UPDATE of a record addressed by its primary key.
+     * A record that does not match the filter fails with {@code FILTERED_OUT}.
+     *
+     * @param query  the UPDATE query
+     * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
+     * @return the write policy
+     */
+    public WritePolicy buildUpdateByKeyPolicy(AerospikeQuery query, Expression filter) {
+        WritePolicy writePolicy = buildUpdateOnlyPolicy(query);
+        writePolicy.filterExp = filter;
+        writePolicy.failOnFilteredOut = true;
         return writePolicy;
     }
 
@@ -63,9 +104,28 @@ public class PolicyBuilder {
         return batchPolicy;
     }
 
+    /**
+     * Legacy batch read policy of 2.1.7, retained only for compatibility. It applies the WHERE clause without
+     * any of its key conditions as a filter. The driver no longer calls it, so overriding it has no effect.
+     *
+     * @deprecated Use {@link #buildBatchReadPolicy(Expression)} with a per-key filter instead.
+     */
+    @Deprecated
     public BatchReadPolicy buildBatchReadPolicy(AerospikeQuery query) {
         BatchReadPolicy batchReadPolicy = new BatchReadPolicy();
         batchReadPolicy.filterExp = query.toFilterExpression(false);
+        return batchReadPolicy;
+    }
+
+    /**
+     * Policy for a SELECT of a record addressed by its primary key.
+     *
+     * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
+     * @return the batch read policy
+     */
+    public BatchReadPolicy buildBatchReadPolicy(Expression filter) {
+        BatchReadPolicy batchReadPolicy = new BatchReadPolicy();
+        batchReadPolicy.filterExp = filter;
         return batchReadPolicy;
     }
 
@@ -73,13 +133,27 @@ public class PolicyBuilder {
         return buildBatchWritePolicy(RecordExistsAction.CREATE_ONLY);
     }
 
-    public BatchWritePolicy buildBatchUpdateOnlyPolicy() {
-        return buildBatchWritePolicy(RecordExistsAction.UPDATE_ONLY);
+    /**
+     * Policy for a batch UPDATE of a record addressed by its primary key.
+     *
+     * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
+     * @return the batch write policy
+     */
+    public BatchWritePolicy buildBatchUpdateOnlyPolicy(Expression filter) {
+        BatchWritePolicy batchWritePolicy = buildBatchWritePolicy(RecordExistsAction.UPDATE_ONLY);
+        batchWritePolicy.filterExp = filter;
+        return batchWritePolicy;
     }
 
-    public BatchDeletePolicy buildBatchDeletePolicy(AerospikeQuery query) {
+    /**
+     * Policy for a batch DELETE of a record addressed by its primary key.
+     *
+     * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
+     * @return the batch delete policy
+     */
+    public BatchDeletePolicy buildBatchDeletePolicy(Expression filter) {
         BatchDeletePolicy batchDeletePolicy = new BatchDeletePolicy();
-        batchDeletePolicy.filterExp = query.toFilterExpression(true);
+        batchDeletePolicy.filterExp = filter;
         batchDeletePolicy.sendKey = client.getBatchPolicyDefault().sendKey;
         batchDeletePolicy.durableDelete = client.getWritePolicyDefault().durableDelete;
         return batchDeletePolicy;

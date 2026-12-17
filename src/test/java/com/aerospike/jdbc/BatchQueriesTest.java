@@ -7,6 +7,7 @@ import com.aerospike.client.Key;
 import com.aerospike.client.Record;
 import com.aerospike.client.ResultCode;
 import com.aerospike.client.cluster.Node;
+import com.aerospike.jdbc.util.KeyConditionCases;
 import com.aerospike.jdbc.util.TestRecord;
 import org.testng.SkipException;
 import org.testng.annotations.AfterMethod;
@@ -17,11 +18,17 @@ import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
 
 import static com.aerospike.jdbc.util.Constants.PRIMARY_KEY_COLUMN_NAME;
 import static com.aerospike.jdbc.util.TestConfig.HOSTNAME;
@@ -347,6 +354,47 @@ public class BatchQueriesTest extends JdbcBaseTest {
     }
 
     @Test
+    public void testPreparedInsertBatchListParameters() throws SQLException {
+        List<Integer> l1 = Arrays.asList(1, 2);
+        List<Integer> l2 = Arrays.asList(3, 4);
+        String query = format("INSERT INTO %s (%s, l1, l2) VALUES ('lists1', ?, ?)",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setObject(1, l1);
+            statement.setObject(2, l2);
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1});
+        }
+        Record rec = get("lists1");
+        assertEquals(rec.getList("l1"), Arrays.asList(1L, 2L));
+        assertEquals(rec.getList("l2"), Arrays.asList(3L, 4L));
+        assertEquals(l1, Arrays.asList(1, 2));
+        assertEquals(l2, Arrays.asList(3, 4));
+    }
+
+    @Test
+    public void testPreparedInsertBatchOnlyListParameters() throws SQLException {
+        String query = format("INSERT INTO %s (l1, l2) VALUES (?, ?)", TABLE_NAME);
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setObject(1, Arrays.asList(1, 2));
+            statement.setObject(2, Arrays.asList(3, 4));
+            statement.addBatch();
+            assertEquals(statement.executeBatch(), new int[]{1});
+        }
+        List<Record> withList = new ArrayList<>();
+        getClient().scanAll(null, NAMESPACE, TABLE_NAME, (key, rec) -> {
+            if (rec.bins.containsKey("l1")) {
+                synchronized (withList) {
+                    withList.add(rec);
+                }
+            }
+        });
+        assertEquals(withList.size(), 1);
+        assertEquals(withList.get(0).getList("l1"), Arrays.asList(1L, 2L));
+        assertEquals(withList.get(0).getList("l2"), Arrays.asList(3L, 4L));
+    }
+
+    @Test
     public void testPreparedInsertBatchArrayOfParameter() throws SQLException {
         String query = format("INSERT INTO %s (%s, l1) VALUES (?, ARRAY[?])", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
         try (PreparedStatement statement = connection.prepareStatement(query)) {
@@ -373,6 +421,144 @@ public class BatchQueriesTest extends JdbcBaseTest {
             assertEquals(statement.executeBatch(), new int[]{1});
         }
         assertEquals(get("k1").getList("l1"), Arrays.asList(1L, 2L));
+    }
+
+    @Test
+    public void testStatementBatchKeyedWithPredicates() throws SQLException {
+        String key = testRecord.getPrimaryKey();
+        try (Statement statement = connection.createStatement()) {
+            statement.addBatch(format("UPDATE %s SET int2=50 WHERE %s='%s' AND int1=5",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key));
+            statement.addBatch(format("UPDATE %s SET int2=60 WHERE %s='%s' AND int1=%d",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key, testRecord.getInt1()));
+            statement.addBatch(format("DELETE FROM %s WHERE %s='%s' AND int1=5",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key));
+
+            assertEquals(statement.executeBatch(), new int[]{0, 1, 0});
+        }
+        assertEquals(get(key).getInt("int2"), 60);
+    }
+
+    @Test
+    public void testDeleteByKeysWithKeyExclusion() throws SQLException {
+        insertKeyedRecords();
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s IN ('ra', 'rb', 'rc') AND %s <> 'rb'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME)), 2);
+        }
+        assertFalse(exists("ra"));
+        assertTrue(exists("rb"));
+        assertFalse(exists("rc"));
+    }
+
+    @Test
+    public void testBatchDeleteByKeysWithKeyExclusion() throws SQLException {
+        insertKeyedRecords();
+        try (Statement statement = connection.createStatement()) {
+            statement.addBatch(format("DELETE FROM %s WHERE %s IN ('ra', 'rb', 'rc') AND %s <> 'rb'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME));
+            assertEquals(statement.executeBatch(), new int[]{2});
+        }
+        assertFalse(exists("ra"));
+        assertTrue(exists("rb"));
+        assertFalse(exists("rc"));
+    }
+
+    @Test
+    public void testUpdateByKeysWithNotKey() throws SQLException {
+        insertKeyedRecords();
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "UPDATE %s SET int2=50 WHERE %s IN ('ra', 'rb', 'rc') AND NOT (%s = 'rb')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME)), 2);
+
+            statement.addBatch(format("UPDATE %s SET int2=60 WHERE %s IN ('ra', 'rb', 'rc') AND %s <> 'rb'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME));
+            assertEquals(statement.executeBatch(), new int[]{2});
+        }
+        assertEquals(get("ra").getInt("int2"), 60);
+        assertEquals(get("rb").getInt("int2"), 2);
+        assertEquals(get("rc").getInt("int2"), 60);
+    }
+
+    @Test
+    public void testSelectByKeysWithKeyExclusion() throws SQLException {
+        insertKeyedRecords();
+        assertEquals(selectKeys(format("SELECT %s FROM %s WHERE %s IN ('ra', 'rb', 'rc') AND %s <> 'rb'",
+                        PRIMARY_KEY_COLUMN_NAME, TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME)),
+                new HashSet<>(Arrays.asList("ra", "rc")));
+    }
+
+    @Test
+    public void testContradictoryKeyAndChain() throws SQLException {
+        insertKeyedRecords();
+        String where = format("WHERE %1$s='ra' AND %1$s='rb' AND %1$s='rc'", PRIMARY_KEY_COLUMN_NAME);
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s %s", TABLE_NAME, where)), 0);
+
+            statement.addBatch(format("UPDATE %s SET int2=99 %s", TABLE_NAME, where));
+            assertEquals(statement.executeBatch(), new int[]{0});
+        }
+        assertTrue(selectKeys(format("SELECT %s FROM %s %s", PRIMARY_KEY_COLUMN_NAME, TABLE_NAME, where)).isEmpty());
+        assertTrue(exists("ra"));
+        assertTrue(exists("rb"));
+        assertEquals(get("rc").getInt("int2"), 3);
+    }
+
+    @Test
+    public void testSingleElementInFilter() throws SQLException {
+        insertKeyedRecords();
+        // Scan path.
+        assertEquals(selectKeys(format("SELECT %s FROM %s WHERE int1 IN (1)", PRIMARY_KEY_COLUMN_NAME, TABLE_NAME)),
+                Collections.singleton("ra"));
+        // Keyed path with a residual one-element IN.
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "UPDATE %s SET int2=70 WHERE %s IN ('ra', 'rb') AND NOT (int1 IN (2))",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+        }
+        assertEquals(get("ra").getInt("int2"), 70);
+        assertEquals(get("rb").getInt("int2"), 2);
+    }
+
+    @Test
+    public void testKeyConditionsMatchServerEvaluation() throws SQLException {
+        // With stored keys, the server evaluates the key conditions of a scan itself: the keyed path,
+        // where the driver decides them, must give the same result.
+        KeyConditionCases.insert(connection, "", 0L);
+        Function<Object, Object> toValue = Function.identity();
+
+        List<Object> stringKeys = new ArrayList<>(KeyConditionCases.STRING_TAGS);
+        for (KeyConditionCases.Case c : KeyConditionCases.stringCases()) {
+            assertEquals(KeyConditionCases.selectKeyed(connection, stringKeys, c, toValue), c.expected, "keyed " + c);
+            assertEquals(KeyConditionCases.selectScan(connection, KeyConditionCases.stringGroupTags(), c, toValue),
+                    c.expected, "scan " + c);
+        }
+        List<Object> intKeys = new ArrayList<>(KeyConditionCases.INT_TAGS);
+        for (KeyConditionCases.Case c : KeyConditionCases.intCases()) {
+            assertEquals(KeyConditionCases.selectKeyed(connection, intKeys, c, toValue), c.expected, "keyed " + c);
+            assertEquals(KeyConditionCases.selectScan(connection, KeyConditionCases.intGroupTags(), c, toValue),
+                    c.expected, "scan " + c);
+        }
+    }
+
+    private static void insertKeyedRecords() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format(
+                    "INSERT INTO %s (%s, int1, int2) VALUES ('ra', 1, 1), ('rb', 2, 2), ('rc', 3, 3)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 3);
+        }
+    }
+
+    private static Set<String> selectKeys(String query) throws SQLException {
+        Set<String> keys = new HashSet<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(query)) {
+            while (resultSet.next()) {
+                keys.add(resultSet.getString(PRIMARY_KEY_COLUMN_NAME));
+            }
+        }
+        return keys;
     }
 
     private static void addInsertBatch(PreparedStatement statement, String key, int int1, int int2)

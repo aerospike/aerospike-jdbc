@@ -191,6 +191,46 @@ public class SimpleQueriesTest {
     }
 
     @Test
+    public void testUpdateByKeyWithPredicate() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=500 WHERE %s='key1' AND int1=5",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+            assertEquals(selectInt2ByKey(), testRecord.getInt2());
+
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=500 WHERE %s='key1' AND int1=%d",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, testRecord.getInt1())), 1);
+            assertEquals(selectInt2ByKey(), 500);
+        }
+    }
+
+    @Test
+    public void testDeleteByKeyWithPredicate() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s='key1' AND int1=5",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+        }
+        assertEquals(selectInt2ByKey(), testRecord.getInt2());
+    }
+
+    @Test
+    public void testUpdateByContradictoryKeys() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=500 WHERE %s='key1' AND %s='other'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, PRIMARY_KEY_COLUMN_NAME)), 0);
+        }
+        assertEquals(selectInt2ByKey(), testRecord.getInt2());
+    }
+
+    private static int selectInt2ByKey() throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT int2 FROM %s WHERE %s='key1'",
+                     TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            assertTrue(resultSet.next(), "record key1 must exist");
+            return resultSet.getInt("int2");
+        }
+    }
+
+    @Test
     public void testSelectCountQuery() throws SQLException {
         Statement statement = null;
         ResultSet resultSet = null;
