@@ -134,6 +134,17 @@ public class PolicyBuilder {
     }
 
     /**
+     * Legacy batch update policy of 2.1.8, retained only for compatibility. It has no filter, so the remaining
+     * WHERE conditions are not applied. The driver no longer calls it, so overriding it has no effect.
+     *
+     * @deprecated Use {@link #buildBatchUpdateOnlyPolicy(Expression)} with a per-key filter instead.
+     */
+    @Deprecated
+    public BatchWritePolicy buildBatchUpdateOnlyPolicy() {
+        return buildBatchUpdateOnlyPolicy((Expression) null);
+    }
+
+    /**
      * Policy for a batch UPDATE of a record addressed by its primary key.
      *
      * @param filter the per-key filter from {@code KeyedTargets}, or {@code null}
@@ -143,6 +154,17 @@ public class PolicyBuilder {
         BatchWritePolicy batchWritePolicy = buildBatchWritePolicy(RecordExistsAction.UPDATE_ONLY);
         batchWritePolicy.filterExp = filter;
         return batchWritePolicy;
+    }
+
+    /**
+     * Legacy batch delete policy of 2.1.8, retained only for compatibility. It applies the full WHERE clause,
+     * including the key conditions, as a filter. The driver no longer calls it, so overriding it has no effect.
+     *
+     * @deprecated Use {@link #buildBatchDeletePolicy(Expression)} with a per-key filter instead.
+     */
+    @Deprecated
+    public BatchDeletePolicy buildBatchDeletePolicy(AerospikeQuery query) {
+        return buildBatchDeletePolicy(query.toFilterExpression(true));
     }
 
     /**

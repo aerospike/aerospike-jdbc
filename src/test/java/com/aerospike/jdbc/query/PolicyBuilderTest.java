@@ -6,6 +6,7 @@ import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
 import com.aerospike.client.Operation;
 import com.aerospike.client.exp.Expression;
+import com.aerospike.client.policy.BatchWritePolicy;
 import com.aerospike.client.policy.RecordExistsAction;
 import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
@@ -116,6 +117,25 @@ public class PolicyBuilderTest {
                 parse("SELECT * FROM jdbc WHERE int1=1").toFilterExpression(true));
         assertNull(policyBuilder.buildBatchReadPolicy(
                 parse("SELECT * FROM jdbc WHERE __key IN ('a', 'b') AND __key <> 'b'")).filterExp);
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testLegacyBatchWritePolicies() throws SqlParseException, NoSuchMethodException {
+        assertTrue(PolicyBuilder.class.getMethod("buildBatchUpdateOnlyPolicy")
+                .isAnnotationPresent(Deprecated.class));
+        assertTrue(PolicyBuilder.class.getMethod("buildBatchDeletePolicy", AerospikeQuery.class)
+                .isAnnotationPresent(Deprecated.class));
+
+        // As in 2.1.8: no filter for UPDATE, the full WHERE clause with the key conditions for DELETE.
+        BatchWritePolicy update = policyBuilder.buildBatchUpdateOnlyPolicy();
+        assertEquals(update.recordExistsAction, RecordExistsAction.UPDATE_ONLY);
+        assertNull(update.filterExp);
+
+        AerospikeQuery delete = parse("DELETE FROM jdbc WHERE __key='a' AND int1=1");
+        Expression legacyFilter = policyBuilder.buildBatchDeletePolicy(delete).filterExp;
+        assertEquals(legacyFilter, delete.toFilterExpression(true));
+        assertNotEquals(legacyFilter, filterOf(delete));
     }
 
     private static Expression filterOf(AerospikeQuery query) {
