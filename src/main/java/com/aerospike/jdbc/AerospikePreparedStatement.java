@@ -31,11 +31,13 @@ import java.util.logging.Logger;
 
 import static com.aerospike.jdbc.util.PreparedStatement.parseParameters;
 import static java.lang.String.format;
+import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toList;
 
 public class AerospikePreparedStatement extends AerospikeStatement implements PreparedStatement {
 
     private static final Logger logger = Logger.getLogger(AerospikePreparedStatement.class.getName());
+    private static final int MAX_LOGGED_PARAMETER_LENGTH = 1024;
 
     private final String sqlStatement;
     private final Object[] sqlParameters;
@@ -58,7 +60,7 @@ public class AerospikePreparedStatement extends AerospikeStatement implements Pr
     public ResultSet executeQuery() throws SQLException {
         checkClosed();
 
-        logger.info(() -> format("executeQuery: %s, params: %s", sqlStatement, Arrays.toString(sqlParameters)));
+        logger.info(() -> format("executeQuery: %s, params: %s", sqlStatement, parametersToString(sqlParameters)));
         AerospikeQuery query = parseQuery(sqlStatement, Arrays.asList(sqlParameters));
         runQuery(query);
         return resultSet;
@@ -200,10 +202,30 @@ public class AerospikePreparedStatement extends AerospikeStatement implements Pr
     public boolean execute() throws SQLException {
         checkClosed();
 
-        logger.info(() -> format("execute: %s, params: %s", sqlStatement, Arrays.toString(sqlParameters)));
+        logger.info(() -> format("execute: %s, params: %s", sqlStatement, parametersToString(sqlParameters)));
         AerospikeQuery query = parseQuery(sqlStatement, Arrays.asList(sqlParameters));
         runQuery(query);
         return query.getQueryType() == QueryType.SELECT;
+    }
+
+    /**
+     * Formats the parameters as {@link Arrays#toString(Object[])} does, but shortens each value longer than
+     * {@value #MAX_LOGGED_PARAMETER_LENGTH} characters. A large value, such as a 2 MB string, must not make
+     * a log line of the same size.
+     */
+    @VisibleForTesting
+    static String parametersToString(Object[] parameters) {
+        return Arrays.stream(parameters)
+                .map(AerospikePreparedStatement::parameterToString)
+                .collect(joining(", ", "[", "]"));
+    }
+
+    private static String parameterToString(Object parameter) {
+        String value = String.valueOf(parameter);
+        if (value.length() <= MAX_LOGGED_PARAMETER_LENGTH) {
+            return value;
+        }
+        return format("%s... (%d chars)", value.substring(0, MAX_LOGGED_PARAMETER_LENGTH), value.length());
     }
 
     /**
