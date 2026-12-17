@@ -2,6 +2,7 @@ package com.aerospike.jdbc.query;
 
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.BatchPolicy;
+import com.aerospike.client.policy.InfoPolicy;
 import com.aerospike.client.policy.QueryPolicy;
 import com.aerospike.client.policy.ScanPolicy;
 import com.aerospike.client.policy.WritePolicy;
@@ -31,8 +32,10 @@ final class StubClient {
     static IAerospikeClient create(Handler handler) {
         WritePolicy writePolicy = new WritePolicy();
         BatchPolicy batchPolicy = new BatchPolicy();
+        BatchPolicy batchParentWritePolicy = BatchPolicy.WriteDefault();
         ScanPolicy scanPolicy = new ScanPolicy();
         QueryPolicy queryPolicy = new QueryPolicy();
+        InfoPolicy infoPolicy = new InfoPolicy();
         return (IAerospikeClient) Proxy.newProxyInstance(IAerospikeClient.class.getClassLoader(),
                 new Class<?>[]{IAerospikeClient.class}, (proxy, method, args) -> {
                     switch (method.getName()) {
@@ -40,10 +43,14 @@ final class StubClient {
                             return writePolicy;
                         case "getBatchPolicyDefault":
                             return batchPolicy;
+                        case "getBatchParentPolicyWriteDefault":
+                            return batchParentWritePolicy;
                         case "getScanPolicyDefault":
                             return scanPolicy;
                         case "getQueryPolicyDefault":
                             return queryPolicy;
+                        case "getInfoPolicyDefault":
+                            return infoPolicy;
                         case "toString":
                             return "StubClient";
                         case "hashCode":

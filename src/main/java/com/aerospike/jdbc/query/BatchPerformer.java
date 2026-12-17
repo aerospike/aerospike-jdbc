@@ -20,6 +20,8 @@ import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverPolicy;
 import com.aerospike.jdbc.util.AerospikeVersion;
 import com.aerospike.jdbc.util.BatchUpdateCounts;
+import com.aerospike.jdbc.util.FutureUtils;
+import com.aerospike.jdbc.util.WriteFailedException;
 
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -27,7 +29,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
 
@@ -118,25 +119,28 @@ public class BatchPerformer {
             case INSERT:
                 List<String> binNames = InsertQueryHandler.getBinNames(query);
                 BatchWritePolicy createOnlyPolicy = policyBuilder.buildBatchCreateOnlyPolicy();
-                for (List<Object> row : command.getRows()) {
-                    // toBatchWrite removes the primary key value from the list it is given.
-                    records.add(InsertQueryHandler.toBatchWrite(query, binNames, new ArrayList<>(row),
-                            createOnlyPolicy));
+                List<List<Object>> rows = command.getRows();
+                for (int r = 0; r < rows.size(); r++) {
+                    records.add(InsertQueryHandler.toBatchWrite(query, r, binNames, rows.get(r), createOnlyPolicy));
                 }
                 break;
 
             case UPDATE:
                 Operation[] operations = buildUpdateOperations(query);
-                BatchWritePolicy updateOnlyPolicy = policyBuilder.buildBatchUpdateOnlyPolicy();
-                for (Object primaryKey : query.getPrimaryKeys()) {
-                    records.add(new BatchWrite(updateOnlyPolicy, buildKey(query, primaryKey), operations));
+                KeyedTargets updateTargets = keyedTargets(query);
+                for (KeyedTargets.Target target : updateTargets.targets()) {
+                    BatchWritePolicy policy = updateTargets.policy(target.getFilter(),
+                            policyBuilder::buildBatchUpdateOnlyPolicy);
+                    records.add(new BatchWrite(policy, buildKey(query, target.getKey()), operations));
                 }
                 break;
 
             case DELETE:
-                BatchDeletePolicy deletePolicy = policyBuilder.buildBatchDeletePolicy(query);
-                for (Object primaryKey : query.getPrimaryKeys()) {
-                    records.add(new BatchDelete(deletePolicy, buildKey(query, primaryKey)));
+                KeyedTargets deleteTargets = keyedTargets(query);
+                for (KeyedTargets.Target target : deleteTargets.targets()) {
+                    BatchDeletePolicy policy = deleteTargets.policy(target.getFilter(),
+                            policyBuilder::buildBatchDeletePolicy);
+                    records.add(new BatchDelete(policy, buildKey(query, target.getKey())));
                 }
                 break;
 
@@ -145,6 +149,10 @@ public class BatchPerformer {
                         command.getQueryType()));
         }
         return records;
+    }
+
+    private static KeyedTargets keyedTargets(AerospikeQuery query) {
+        return KeyedTargets.of(query).orElseThrow(() -> new IllegalStateException("Not a keyed command"));
     }
 
     private Operation[] buildUpdateOperations(AerospikeQuery query) {
@@ -163,8 +171,11 @@ public class BatchPerformer {
     private void executeIndividually(int index, BatchCommand command, BatchUpdateCounts updateCounts) {
         logger.fine(() -> format("Batch command %d: %s", index, command.getQueryType()));
         try {
-            updateCounts.setCount(index, QueryPerformer.executeQueryStrict(client, statement,
+            updateCounts.setCount(index, QueryPerformer.executeQuery(client, statement,
                     command.getQuery(), driverPolicy).getRight());
+        } catch (WriteFailedException e) {
+            logger.warning(() -> format("Batch command %d failed: %s", index, e.getMessage()));
+            updateCounts.setFailed(index, e.getCause());
         } catch (RuntimeException e) {
             logger.warning(() -> format("Batch command %d failed: %s", index, e.getMessage()));
             updateCounts.setFailed(index, e);
@@ -207,7 +218,7 @@ public class BatchPerformer {
         FutureBatchOperateListListener listener = new FutureBatchOperateListListener();
         try {
             client.operate(EventLoopProvider.getEventLoop(), listener,
-                    policyBuilder.buildBatchPolicyDefault(query), records);
+                    policyBuilder.buildBatchParentPolicyWrite(query), records);
         } catch (AerospikeException e) {
             listener.onFailure(e);
         } catch (RuntimeException e) {
@@ -243,13 +254,7 @@ public class BatchPerformer {
 
     private AerospikeException await(Future<?> future) throws SQLException {
         try {
-            future.get();
-            return null;
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof AerospikeException) {
-                return (AerospikeException) e.getCause();
-            }
-            return new AerospikeException(e.getCause());
+            return FutureUtils.awaitFailure(future);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SQLException("Interrupted while waiting for the batch to complete", e);

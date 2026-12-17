@@ -2,6 +2,7 @@ package com.aerospike.jdbc.async;
 
 import com.aerospike.client.AerospikeException;
 import com.aerospike.client.BatchRead;
+import com.aerospike.client.ResultCode;
 import com.aerospike.client.listener.BatchSequenceListener;
 import com.aerospike.client.query.KeyRecord;
 import com.aerospike.jdbc.model.DriverPolicy;
@@ -39,7 +40,11 @@ public class RecordSetBatchSequenceListener implements BatchSequenceListener {
     @Override
     public void onFailure(AerospikeException e) {
         logger.log(Level.SEVERE, "Aerospike listener failure", e);
-        recordSet.abort();
+        if (e.getResultCode() == ResultCode.QUERY_TERMINATED) {
+            recordSet.abort();
+        } else {
+            recordSet.abort(e);
+        }
     }
 
     public RecordSet getRecordSet() {

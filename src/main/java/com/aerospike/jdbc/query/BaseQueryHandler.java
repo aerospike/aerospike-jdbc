@@ -1,16 +1,20 @@
 package com.aerospike.jdbc.query;
 
 import com.aerospike.client.AerospikeException;
+import com.aerospike.client.BatchRecord;
 import com.aerospike.client.Bin;
 import com.aerospike.client.IAerospikeClient;
-import com.aerospike.client.ResultCode;
 import com.aerospike.client.Value;
 import com.aerospike.jdbc.AerospikeConnection;
 import com.aerospike.jdbc.AerospikeDatabaseMetadata;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverConfiguration;
+import com.aerospike.jdbc.model.QueryType;
 import com.aerospike.jdbc.sql.ListRecordSet;
 import com.aerospike.jdbc.util.AerospikeVersion;
+import com.aerospike.jdbc.util.BatchUpdateCounts;
+import com.aerospike.jdbc.util.FutureUtils;
+import com.aerospike.jdbc.util.WriteResults;
 
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -33,6 +37,10 @@ public abstract class BaseQueryHandler implements QueryHandler {
     protected final AerospikeVersion aerospikeVersion;
     protected final AerospikeDatabaseMetadata databaseMetadata;
 
+    /**
+     * @deprecated Nothing reads this field. Every write handler throws on a failure.
+     */
+    @Deprecated
     protected boolean strict;
 
     protected BaseQueryHandler(IAerospikeClient client, Statement statement) {
@@ -59,31 +67,62 @@ public abstract class BaseQueryHandler implements QueryHandler {
     }
 
     /**
-     * In strict mode, failures that would otherwise only be logged are rethrown.
-     * Used by batch execution to report per-command failures.
+     * Stores the value and has no other effect: every write handler throws on a failure.
+     *
+     * @deprecated The driver does not call this method. It has no effect.
      */
+    @Deprecated
     public void setStrict(boolean strict) {
         this.strict = strict;
     }
 
+    protected WriteResults newWriteResults(QueryType queryType) {
+        return new WriteResults(queryType, config.getDriverPolicy().getBatchSkipDuplicateKeys());
+    }
+
+    /**
+     * Waits for the update count of a future.
+     *
+     * @throws RuntimeException the cause of a failed future if it is a {@link RuntimeException}
+     *                          (for example {@code WriteFailedException}), otherwise an
+     *                          {@link IllegalStateException}
+     */
     protected Integer getUpdateCount(Future<Integer> updateCountFuture) {
         try {
             return updateCountFuture.get();
         } catch (ExecutionException e) {
-            logger.log(Level.SEVERE, "Future computation failure", e.getCause());
-            if (strict) {
-                throw e.getCause() instanceof AerospikeException
-                        ? (AerospikeException) e.getCause()
-                        : new IllegalStateException(e.getCause());
-            }
+            throw e.getCause() instanceof RuntimeException
+                    ? (RuntimeException) e.getCause()
+                    : new IllegalStateException(e.getCause());
         } catch (InterruptedException e) {
-            logger.log(Level.SEVERE, "Thread was interrupted", e);
-            if (strict) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Thread was interrupted", e);
-            }
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Thread was interrupted", e);
         }
-        return 0;
+    }
+
+    /**
+     * Waits for a batch request and counts the written records of its results.
+     *
+     * @param records    the records of the batch request, with the result codes the client set
+     * @param completion completes when the batch request ends
+     * @return the number of written records
+     * @throws com.aerospike.jdbc.util.WriteFailedException if a record or the batch request failed
+     */
+    protected int getUpdateCount(WriteResults results, List<? extends BatchRecord> records, Future<?> completion) {
+        AerospikeException failure;
+        try {
+            failure = FutureUtils.awaitFailure(completion);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Thread was interrupted", e);
+        }
+        for (BatchRecord batchRecord : records) {
+            results.recordBatchRecord(batchRecord);
+        }
+        if (failure != null) {
+            results.setBatchFailure(failure);
+        }
+        return results.toUpdateCount();
     }
 
     protected void logAerospikeException(AerospikeException e) {
@@ -94,13 +133,13 @@ public abstract class BaseQueryHandler implements QueryHandler {
      * Handles a single record write failure during a scan-based UPDATE or DELETE.
      * Records that disappeared or were filtered out after the scan are not failures.
      *
-     * @return the first failure to report in strict mode
+     * @return the first failure to report
+     * @deprecated The driver does not call this method. The scan handlers use {@link WriteResults}.
      */
+    @Deprecated
     protected AerospikeException onScanWriteFailure(AerospikeException e, AerospikeException firstFailure) {
         logAerospikeException(e);
-        if (!strict || firstFailure != null
-                || e.getResultCode() == ResultCode.KEY_NOT_FOUND_ERROR
-                || e.getResultCode() == ResultCode.FILTERED_OUT) {
+        if (firstFailure != null || BatchUpdateCounts.isNotAffected(QueryType.UPDATE, e.getResultCode(), false)) {
             return firstFailure;
         }
         return e;

@@ -33,6 +33,18 @@ public class QueryPredicateRange extends QueryPredicateBase {
     }
 
     @Override
+    public KeyedCondition bindKey(Object key) {
+        if (isPrimaryKeyPredicate()) {
+            Integer low = PrimaryKeySupport.compareKey(key, lowValue);
+            Integer high = PrimaryKeySupport.compareKey(key, highValue);
+            if (low != null && high != null) {
+                return KeyedCondition.of(low >= 0 && high <= 0);
+            }
+        }
+        return KeyedCondition.residual(toFilterExpression(true));
+    }
+
+    @Override
     public Optional<Filter> toFilter(String binName) {
         if (binName.equals(this.binName) && valueType == Exp.Type.INT) {
             return Optional.of(Filter.range(binName, (long) lowValue, (long) highValue));

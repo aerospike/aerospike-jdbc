@@ -24,11 +24,28 @@ public class QueryPredicateList extends QueryPredicateBase {
         if (isPrimaryKeyPredicate() && !withPrimaryKey) {
             return null;
         }
-        return operator.exp(
-                Arrays.stream(values)
-                        .map(v -> Exp.eq(buildLeftExp(), getValueExp(v)))
-                        .toArray(Exp[]::new)
-        );
+        Exp[] equalities = Arrays.stream(values)
+                .map(v -> Exp.eq(buildLeftExp(), getValueExp(v)))
+                .toArray(Exp[]::new);
+        // The server rejects an OR with a single operand.
+        return equalities.length == 1 ? equalities[0] : operator.exp(equalities);
+    }
+
+    @Override
+    public KeyedCondition bindKey(Object key) {
+        if (!isPrimaryKeyIn()) {
+            return KeyedCondition.residual(toFilterExpression(true));
+        }
+        boolean undecided = false;
+        for (Object value : values) {
+            Boolean same = PrimaryKeySupport.sameKey(key, value);
+            if (same == null) {
+                undecided = true;
+            } else if (same) {
+                return KeyedCondition.TRUE;
+            }
+        }
+        return undecided ? KeyedCondition.residual(toFilterExpression(true)) : KeyedCondition.FALSE;
     }
 
     @Override
@@ -42,10 +59,15 @@ public class QueryPredicateList extends QueryPredicateBase {
     }
 
     @Override
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
-        if (isPrimaryKeyPredicate()) {
-            return Arrays.asList(values);
+        if (!isPrimaryKeyIn()) {
+            return Collections.emptyList();
         }
-        return Collections.emptyList();
+        return Collections.unmodifiableList(PrimaryKeySupport.distinct(Arrays.asList(values)));
+    }
+
+    private boolean isPrimaryKeyIn() {
+        return isPrimaryKeyPredicate() && operator == OperatorVarArgs.IN;
     }
 }

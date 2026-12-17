@@ -28,6 +28,13 @@ import static org.testng.Assert.expectThrows;
 
 public class BatchUpdateCountsTest {
 
+    @Test
+    public void testSqlStateOf() {
+        assertEquals(BatchUpdateCounts.sqlStateOf(ResultCode.KEY_EXISTS_ERROR), "23000");
+        assertEquals(BatchUpdateCounts.sqlStateOf(ResultCode.RECORD_TOO_BIG), "HY000");
+        assertEquals(BatchUpdateCounts.sqlStateOf(ResultCode.TIMEOUT), "HY000");
+    }
+
     private static BatchRecord write(String key, int resultCode) {
         return write(key, resultCode, false);
     }

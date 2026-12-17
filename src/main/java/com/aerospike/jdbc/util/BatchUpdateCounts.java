@@ -52,29 +52,27 @@ public final class BatchUpdateCounts {
     }
 
     /**
+     * Returns the SQLState for a result code: {@code 23000} for a duplicate key, otherwise {@code HY000}.
+     */
+    public static String sqlStateOf(int resultCode) {
+        return resultCode == ResultCode.KEY_EXISTS_ERROR
+                ? SQL_STATE_INTEGRITY_CONSTRAINT_VIOLATION
+                : SQL_STATE_GENERAL_ERROR;
+    }
+
+    /**
      * Sets the result of a command executed as the given batch records.
      */
     public void setRecordsResult(int index, QueryType queryType, List<? extends BatchRecord> records) {
-        int count = 0;
-        int failedResultCode = ResultCode.OK;
-        boolean failed = false;
+        WriteResults results = new WriteResults(queryType, skipDuplicateKeys);
         for (BatchRecord batchRecord : records) {
-            if (batchRecord.resultCode == ResultCode.OK) {
-                count++;
-            } else if (!isNotAffected(queryType, batchRecord.resultCode, skipDuplicateKeys)) {
-                if (!failed) {
-                    failed = true;
-                    failedResultCode = batchRecord.resultCode;
-                }
-                if (batchRecord.inDoubt) {
-                    inDoubtCount++;
-                }
-            }
+            results.recordBatchRecord(batchRecord);
         }
-        if (failed) {
-            setFailed(index, failedResultCode, null);
+        inDoubtCount += results.getInDoubtCount();
+        if (results.hasFailure()) {
+            setFailed(index, results.getFirstFailedResultCode(), null);
         } else {
-            counts[index] = count;
+            counts[index] = results.getWritten();
         }
     }
 
@@ -100,9 +98,7 @@ public final class BatchUpdateCounts {
             return counts;
         }
         int vendorCode = batchFailure != null ? batchFailure.getResultCode() : firstFailedResultCode;
-        String sqlState = vendorCode == ResultCode.KEY_EXISTS_ERROR
-                ? SQL_STATE_INTEGRITY_CONSTRAINT_VIOLATION
-                : SQL_STATE_GENERAL_ERROR;
+        String sqlState = sqlStateOf(vendorCode);
         Throwable cause = batchFailure != null ? batchFailure : firstFailureCause;
         throw new BatchUpdateException(buildMessage(cause), sqlState, vendorCode, counts, cause);
     }

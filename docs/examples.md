@@ -41,9 +41,10 @@ stores the key (the _userKey_) with the record only when the `sendKey=true`
 connection parameter is set (see [params](params.md)). Each record is addressed by
 its _digest_, a hash of the key (see the
 [Glossary](https://www.aerospike.com/docs/guide/glossary.html)), whether or not the
-key is stored. A query that reads records by `__key` with `=` or `IN` returns the
+key is stored. A query that addresses records by `__key` with `=` or `IN` returns the
 requested key in the `__key` column. Other queries return the stored key, or NULL for
-records written without `sendKey=true`.
+records written without `sendKey=true`. See [Filtering by `__key`](#filtering-by-__key)
+for how conditions on `__key` are evaluated.
 
 The examples below assume `sendKey=true` and `refuseScan=false`, for example
 `jdbc:aerospike:localhost:3000/test?sendKey=true&refuseScan=false`. With the default
@@ -194,6 +195,55 @@ SELECT * FROM port_list WHERE port BETWEEN 100 AND 200;
 | snmptrap | Simple Network Management Protocol Trap(SNMPTRAP)   | 162  |
 | ntp      | Network Time Protocol used for time synchronization | 123  |
 
+### Filtering by `__key`
+A `WHERE` clause that restricts `__key` with `=` or `IN`, alone or combined with other conditions
+by `AND`, addresses the records directly by their keys, without a scan. This applies to SELECT,
+`SELECT COUNT(*)`, UPDATE and DELETE, and to UPDATE and DELETE in a batch.
+
+```sql
+SELECT * FROM port_list WHERE __key IN ("ntp", "snmp", "ror") AND __key <> "ror";
+```
+
+| __key | description                                         | port |
+|-------|-----------------------------------------------------|------|
+| ntp   | Network Time Protocol used for time synchronization | 123  |
+| snmp  | Simple Network Management Protocol (SNMP)           | 161  |
+
+```sql
+SELECT * FROM port_list WHERE __key IN ("ror", "dis", "ntp") AND (__key = "ror" OR port = 3000);
+```
+
+| __key | description                              | port |
+|-------|------------------------------------------|------|
+| ror   | Ruby on Rails development default        | 3000 |
+| dis   | Distributed Interactive Simulation (DIS) | 3000 |
+
+```sql
+SELECT COUNT(*) FROM port_list WHERE __key IN ("ntp", "snmp") AND port < 150;
+```
+
+| COUNT(*) |
+|----------|
+| 1        |
+
+* The driver evaluates the other conditions on `__key` for each addressed key itself, also inside
+  `NOT` and `OR`: `=`, `<>` and `IN` for any key, and `<`, `<=`, `>`, `>=` and `BETWEEN` for string
+  and integer keys. These conditions work without `sendKey=true`. Strings are compared by their
+  UTF-8 bytes, as on the server.
+* A comparison of the key with a value of another type, such as `__key <> 5` on a string key,
+  matches no record.
+* The server applies the remaining conditions on bins to each addressed record.
+* `__key LIKE` and `__key IS [NOT] NULL` check the key stored with the record. For records written
+  without `sendKey=true`, `__key LIKE` and `__key IS NOT NULL` never match and `__key IS NULL` always
+  matches.
+* A `WHERE` clause that no addressed key can satisfy, such as `__key = 'a' AND __key = 'b'`, reads and
+  changes nothing and does not scan the set.
+* Without an `=` or `IN` restriction on `__key`, for example `WHERE __key > 'a'`,
+  `WHERE __key = 'a' OR __key = 'b'` (use `IN` instead) or `WHERE __key = 'a' OR port = 22`, the
+  records are not addressed by key. The driver runs a scan or a secondary index query, and the server
+  checks the conditions on `__key` against the stored key. For records written without `sendKey=true`,
+  these conditions never match, except `__key IS NULL`.
+
 ### Secondary Indexes
 
 [Secondary indexes](https://docs.aerospike.com/server/guide/queries)
@@ -232,7 +282,9 @@ Explains the way a SELECT query will be executed, including information about th
 #### command_type
 This states what type of query is being used.
 
-* `key_query` is a batch-read with one or more keys.
+* `key_query` is a read of the records addressed by `__key` with `=` or `IN` (see
+  [Filtering by `__key`](#filtering-by-__key)). `count` is the number of addressed keys left after
+  the driver evaluates the other conditions on `__key`; it is 0 if no key can match.
 * `pi_query` for a scan (AKA primary index query).
 * `set_query` is a scan on a set with a set index (AKA set index query).
 * `si_query` is any kind of secondary index query (on a bin index or an expression index).
@@ -530,11 +582,15 @@ TRUNCATE TABLE port_list;
 DELETE FROM port_list;
 ```
 
+The update count is `0`.
+
 ## CREATE INDEX
 
 ```sql
 CREATE INDEX port_idx ON port_list (port);
 ```
+
+The update count is `0`.
 
 ## DROP INDEX
 
@@ -542,10 +598,15 @@ CREATE INDEX port_idx ON port_list (port);
 DROP INDEX port_idx ON port_list;
 ```
 
+The update count is `0`.
+
 ## Prepared Statements
 The JDBC driver supports [PreparedStatement](https://docs.oracle.com/javase/8/docs/api/java/sql/PreparedStatement.html)
 with `?` parameter placeholders. Batch INSERT, UPDATE and DELETE operations are also supported
 using `addBatch()` and `executeBatch()`.
+
+Each set of parameter values is one row. A `java.util.List` or `java.sql.Array` parameter value is
+stored as a list bin; it never expands into several rows.
 
 Parameterized INSERT:
 
@@ -591,6 +652,8 @@ ps.addBatch();
 int[] counts = ps.executeBatch(); // {1, 1, 1}
 ```
 
+`addBatch()` keeps the parameter values. Set only the values that change. Call `clearParameters()` to reset them.
+
 Batch UPDATE by primary key:
 
 ```java
@@ -619,17 +682,24 @@ int[] counts = stmt.executeBatch(); // {1, 1, 1}
 ```
 
 Batch execution semantics:
-* INSERT statements, and UPDATE/DELETE statements filtered by `__key` with `=` or `IN`, are sent
-  to the database as Aerospike batch requests. Other statements (UPDATE/DELETE without such a
-  primary key filter, TRUNCATE TABLE, CREATE INDEX, DROP INDEX) are executed one by one in order.
+* INSERT statements, and UPDATE/DELETE statements that address records by `__key` with `=` or `IN`
+  (see [Filtering by `__key`](#filtering-by-__key)), are sent to the database as Aerospike batch
+  requests. Other statements (other UPDATE/DELETE statements, TRUNCATE TABLE, CREATE INDEX,
+  DROP INDEX) are executed one by one in order.
   SELECT and EXPLAIN statements cannot be executed in a batch.
 * Aerospike Database versions before 6.0 do not support batch writes. On those servers, the driver
   sends a single-record command for each record instead, with the same update counts.
 * Commands are applied in order; commands that touch the same key are never reordered.
 * The update count of each command is the number of affected records. An UPDATE or DELETE
-  of a key that does not exist reports `0`.
+  of a key that does not exist reports `0`. `TRUNCATE TABLE`, `CREATE INDEX` and `DROP INDEX` report `0`.
+* An UPDATE or DELETE by `__key` also applies the remaining WHERE conditions, for example
+  `WHERE __key = 'ssh' AND port = 22`. A record that does not match them is not changed and is not
+  counted. `executeUpdate()` follows the same rules.
 * An INSERT of an existing key fails, as INSERT creates new records only. Set
-  `batchSkipDuplicateKeys=true` to report such rows as `0` instead.
+  `batchSkipDuplicateKeys=true` to report such rows as `0` instead. This applies to `executeBatch()`
+  and to `executeUpdate()`.
+* Batch writes do not retry by default (`maxRetries=0`), because a retried write can be applied twice.
+  The `maxRetries` connection parameter also applies to batch writes.
 * All commands are parsed and converted to Aerospike requests before anything is sent. If a command
   cannot be converted, for example an INSERT with fewer values than columns, `executeBatch()` throws an
   `SQLException` and nothing is written.
@@ -640,6 +710,53 @@ Batch execution semantics:
   Writes reported as in doubt in the exception message may have been applied.
 * `executeLargeBatch()` is also supported, with the same semantics; on failure, use
   `BatchUpdateException.getLargeUpdateCounts()`.
+
+Errors of `executeUpdate()`: an INSERT, UPDATE or DELETE that fails for at least one record throws an
+`SQLException`. The driver tries every record before it throws, unless the whole batch request fails
+(for example, a timeout), which is reported as one failure. The SQLState is `23000` for a duplicate key and `HY000`
+for any other error. `getErrorCode()` returns the Aerospike result code, and the message states how
+many records were written. The cause is the `AerospikeException`. An UPDATE or DELETE of a key that
+does not exist, or of a record that does not match the remaining WHERE conditions, returns `0` and
+does not throw.
+
+## Statement settings
+
+`executeLargeUpdate()` and `getLargeUpdateCount()` are supported on `Statement` and `PreparedStatement`.
+They return the same count as `executeUpdate()` and `getUpdateCount()`, as a `long` value.
+
+`Statement.setQueryTimeout(seconds)` limits each command that the statement sends to the database:
+* A positive value sets `totalTimeout` of the policy of the command to this number of seconds. It overrides
+  the `totalTimeout` connection parameter and `Connection.setNetworkTimeout()` for this statement.
+  The client does not wait longer than `totalTimeout` for a socket read, so a `socketTimeout` that is
+  larger than the query timeout is also limited. A smaller `socketTimeout` still applies to each socket read.
+  The client default `socketTimeout` is 30 seconds, and writes are not retried by default (`maxRetries=0`).
+  So `setQueryTimeout(60)` on a write can still fail with a timeout after 30 seconds. Set `socketTimeout`
+  in the connection URL to wait longer.
+  `connectTimeout` is not changed, so a connection attempt can take longer than the query timeout.
+* `0` (the default) keeps the configured timeouts. A negative value throws `SQLException`.
+* The limit applies to the commands of INSERT, UPDATE, DELETE and SELECT statements, to the
+  commands of `executeBatch()`, and to TRUNCATE TABLE, CREATE INDEX and DROP INDEX. It applies to each
+  command, not to the whole statement. A scan, a secondary index query and a primary key read are one command
+  each, so the limit covers the whole scan or query. For a SELECT, the time that the application needs to read the
+  `ResultSet` also counts, because the records are streamed while the command runs.
+* The helper calls that read the schema or the server information (schema sampling, the set index, the
+  record count, the server version, the secondary index list and the index statistics) are not limited.
+  Without a query timeout, TRUNCATE TABLE follows `Connection.setNetworkTimeout()`.
+
+If the database reports a timeout (result code 9) while `executeUpdate()`, `executeQuery()` or `execute()` runs, the
+method throws `SQLTimeoutException` with SQLState `HY000` and vendor code `9`. The cause is the `AerospikeException`.
+This includes an INSERT, an UPDATE or a DELETE (also with a scan), TRUNCATE TABLE, CREATE INDEX, DROP INDEX, and
+`SELECT count(*)`. `executeBatch()` throws `BatchUpdateException` with error code `9`.
+Writes that time out may have been applied.
+
+`executeQuery()` of a SELECT that streams records (a scan, a secondary index query, or a read by `__key`) returns
+before the database has answered. A timeout that happens later is thrown by `ResultSet.next()` as an unchecked
+`AerospikeException` with result code `9`, not as `SQLTimeoutException`.
+
+```java
+stmt.setQueryTimeout(5); // seconds
+stmt.executeUpdate("DELETE FROM port_list WHERE port > 1024");
+```
 
 ## Transactions
 **Note:** Wrapping multiple commands in a transaction requires Aerospike Database version 8.0+. Requires the namespace to be configured up with [`strong-consistency true`](https://aerospike.com/docs/server/operations/configure/consistency).

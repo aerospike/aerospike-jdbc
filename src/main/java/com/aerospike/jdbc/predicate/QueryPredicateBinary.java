@@ -27,6 +27,35 @@ public class QueryPredicateBinary extends QueryPredicateBase {
     }
 
     @Override
+    public KeyedCondition bindKey(Object key) {
+        Boolean result = isPrimaryKeyPredicate() ? evaluate(key) : null;
+        return result == null
+                ? KeyedCondition.residual(toFilterExpression(true))
+                : KeyedCondition.of(result);
+    }
+
+    private Boolean evaluate(Object key) {
+        if (operator == OperatorBinary.EQ || operator == OperatorBinary.NE) {
+            Boolean same = PrimaryKeySupport.sameKey(key, value);
+            return same == null ? null : same == (operator == OperatorBinary.EQ);
+        }
+        Integer comparison = PrimaryKeySupport.compareKey(key, value);
+        if (comparison == null) {
+            return null;
+        }
+        if (operator == OperatorBinary.LT) {
+            return comparison < 0;
+        } else if (operator == OperatorBinary.LE) {
+            return comparison <= 0;
+        } else if (operator == OperatorBinary.GT) {
+            return comparison > 0;
+        } else if (operator == OperatorBinary.GE) {
+            return comparison >= 0;
+        }
+        return null;
+    }
+
+    @Override
     public Optional<Filter> toFilter(String binName) {
         if (binName.equals(this.binName) && operator == OperatorBinary.EQ) {
             if (valueType == Exp.Type.INT) {
@@ -39,6 +68,7 @@ public class QueryPredicateBinary extends QueryPredicateBase {
     }
 
     @Override
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         if (isPrimaryKeyPredicate() && operator == OperatorBinary.EQ) {
             return Collections.singletonList(value);
