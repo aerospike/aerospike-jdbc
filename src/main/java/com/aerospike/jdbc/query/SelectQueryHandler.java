@@ -145,7 +145,8 @@ public class SelectQueryHandler extends BaseQueryHandler {
         }
 
         RecordSetBatchSequenceListener listener = new RecordSetBatchSequenceListener(config.getDriverPolicy());
-        client.get(EventLoopProvider.getEventLoop(), listener, null, batchReadList);
+        client.get(EventLoopProvider.getEventLoop(), listener, policyBuilder.buildBatchReadAsyncPolicy(query),
+                batchReadList);
 
         return queryResult(listener.getRecordSet(), query);
     }

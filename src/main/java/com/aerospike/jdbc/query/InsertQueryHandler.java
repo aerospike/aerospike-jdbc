@@ -47,15 +47,20 @@ public class InsertQueryHandler extends BaseQueryHandler {
             checkRowSize(query, i, rows.get(i));
         }
 
+        // Convert all rows before the first put, so that a row that cannot be converted writes nothing.
+        List<Key> keys = new ArrayList<>(rows.size());
+        List<Bin[]> binArrays = new ArrayList<>(rows.size());
+        for (List<Object> values : rows) {
+            keys.add(buildKey(query, values));
+            binArrays.add(buildBinArray(binNames, binValues(query, values)));
+        }
+
         FutureWriteListener listener = new FutureWriteListener(rows.size(), newWriteResults(QueryType.INSERT));
         WritePolicy writePolicy = policyBuilder.buildCreateOnlyPolicy(query);
 
-        for (List<Object> values : rows) {
-            Key key = buildKey(query, values);
-            Bin[] bins = buildBinArray(binNames, binValues(query, values));
-
+        for (int i = 0; i < rows.size(); i++) {
             try {
-                client.put(EventLoopProvider.getEventLoop(), listener, writePolicy, key, bins);
+                client.put(EventLoopProvider.getEventLoop(), listener, writePolicy, keys.get(i), binArrays.get(i));
             } catch (AerospikeException e) {
                 logAerospikeException(e);
                 listener.onFailure(e);

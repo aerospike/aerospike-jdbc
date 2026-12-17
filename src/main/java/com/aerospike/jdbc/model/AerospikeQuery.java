@@ -46,6 +46,7 @@ public class AerospikeQuery {
     private List<String> columns;
 
     private Txn txn;
+    private int queryTimeoutMs;
 
     public AerospikeQuery() {
         this.queryType = QueryType.UNKNOWN;
@@ -161,6 +162,14 @@ public class AerospikeQuery {
 
     public void setTxn(Txn txn) {
         this.txn = txn;
+    }
+
+    public int getQueryTimeoutMs() {
+        return queryTimeoutMs;
+    }
+
+    public void setQueryTimeoutMs(int queryTimeoutMs) {
+        this.queryTimeoutMs = queryTimeoutMs;
     }
 
     public String[] columnBins() {

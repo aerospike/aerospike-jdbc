@@ -71,6 +71,11 @@ public class AerospikePreparedStatement extends AerospikeStatement implements Pr
     }
 
     @Override
+    public long executeLargeUpdate() throws SQLException {
+        return executeUpdate();
+    }
+
+    @Override
     public void setNull(int parameterIndex, int sqlType) throws SQLException {
         setObject(parameterIndex, null);
     }

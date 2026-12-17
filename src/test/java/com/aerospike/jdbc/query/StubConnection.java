@@ -3,6 +3,8 @@ package com.aerospike.jdbc.query;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.jdbc.AerospikeConnection;
 import com.aerospike.jdbc.AerospikeDatabaseMetadata;
+import com.aerospike.jdbc.AerospikePreparedStatement;
+import com.aerospike.jdbc.AerospikeStatement;
 import com.aerospike.jdbc.model.AerospikeSecondaryIndex;
 import com.aerospike.jdbc.model.DriverConfiguration;
 import com.aerospike.jdbc.model.DriverPolicy;
@@ -13,6 +15,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.DatabaseMetaData;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collection;
 import java.util.Collections;
@@ -32,6 +35,47 @@ final class StubConnection {
     }
 
     static Statement statement(IAerospikeClient client, boolean batchOpsSupported, Properties driverProperties) {
+        AerospikeConnection connection = connection(client, batchOpsSupported, driverProperties);
+        return (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(),
+                new Class<?>[]{Statement.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getConnection")) {
+                        return connection;
+                    }
+                    throw new UnsupportedOperationException(method.toString());
+                });
+    }
+
+    /**
+     * A real {@link AerospikeStatement} over the stub connection. Its queries run the real handlers on the client.
+     */
+    static AerospikeStatement aerospikeStatement(IAerospikeClient client, boolean batchOpsSupported,
+                                                 Properties driverProperties) {
+        try {
+            return new AerospikeStatement(client, connection(client, batchOpsSupported, driverProperties));
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A real {@link AerospikePreparedStatement} over the stub connection.
+     */
+    static AerospikePreparedStatement aerospikePreparedStatement(IAerospikeClient client, boolean batchOpsSupported,
+                                                                 Properties driverProperties, String sql) {
+        try {
+            return new AerospikePreparedStatement(client, connection(client, batchOpsSupported, driverProperties),
+                    sql);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * An {@link AerospikeConnection} without a cluster: the connection and its metadata are created
+     * without running their constructors.
+     */
+    static AerospikeConnection connection(IAerospikeClient client, boolean batchOpsSupported,
+                                          Properties driverProperties) {
         try {
             DriverPolicy driverPolicy = new DriverPolicy(driverProperties);
             DriverConfiguration config = new DriverConfiguration(new Properties());
@@ -57,14 +101,7 @@ final class StubConnection {
                     return batchOpsSupported;
                 }
             };
-
-            return (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(),
-                    new Class<?>[]{Statement.class}, (proxy, method, args) -> {
-                        if (method.getName().equals("getConnection")) {
-                            return connection;
-                        }
-                        throw new UnsupportedOperationException(method.toString());
-                    });
+            return connection;
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -91,6 +128,11 @@ final class StubConnection {
         @Override
         public IAerospikeClient getClient() {
             return client;
+        }
+
+        @Override
+        public String getCatalog() {
+            return "test";
         }
 
         @Override

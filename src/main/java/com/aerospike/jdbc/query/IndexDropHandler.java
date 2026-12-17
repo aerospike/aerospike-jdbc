@@ -19,9 +19,9 @@ public class IndexDropHandler extends BaseQueryHandler {
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
         logger.info("DROP INDEX statement");
-        client.dropIndex(null, query.getCatalog(), query.getTable(), query.getIndex());
+        client.dropIndex(policyBuilder.buildIndexPolicy(query), query.getCatalog(), query.getTable(), query.getIndex());
 
         databaseMetadata.resetCatalogIndexes();
-        return new Pair<>(emptyRecordSet(query), 1);
+        return new Pair<>(emptyRecordSet(query), 0);
     }
 }

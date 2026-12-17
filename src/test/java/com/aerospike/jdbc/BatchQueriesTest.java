@@ -322,6 +322,76 @@ public class BatchQueriesTest extends JdbcBaseTest {
     }
 
     @Test
+    public void testStatementBatchDdlCountsZero() throws SQLException {
+        String index = "ddl_batch_stmt_idx";
+        insertDdlBatchRecord("ddl_bs_bin");
+        // The bin is new, so the DDL runs on a new connection that has no cached schema of the set.
+        try (Connection ddlConnection = openConnection("");
+             Statement statement = ddlConnection.createStatement()) {
+            // Remove an index that a stopped run can leave on the bin.
+            dropIndexQuietly(statement, index);
+            try {
+                statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('ddl_b1', 1)",
+                        TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+                statement.addBatch(format("CREATE INDEX %s ON %s (ddl_bs_bin)", index, TABLE_NAME));
+                statement.addBatch(format("DROP INDEX %s ON %s", index, TABLE_NAME));
+                statement.addBatch("TRUNCATE TABLE ddl_unused_set");
+                statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('ddl_b2', 2)",
+                        TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+
+                assertEquals(statement.executeBatch(), new int[]{1, 0, 0, 0, 1});
+                assertEquals(statement.getUpdateCount(), 2);
+            } finally {
+                dropIndexQuietly(statement, index);
+                deleteKeys(connection, "ddl_batch_rec", "ddl_b1", "ddl_b2");
+            }
+        }
+    }
+
+    @Test
+    public void testPreparedBatchDdlCountsZero() throws SQLException {
+        String index = "ddl_batch_prep_idx";
+        insertDdlBatchRecord("ddl_bp_bin");
+        try (Connection ddlConnection = openConnection("")) {
+            try (Statement statement = ddlConnection.createStatement()) {
+                // Remove an index that a stopped run can leave on the bin.
+                dropIndexQuietly(statement, index);
+            }
+            try (PreparedStatement truncate = ddlConnection.prepareStatement("TRUNCATE TABLE ddl_unused_set")) {
+                truncate.addBatch();
+                truncate.addBatch();
+                assertEquals(truncate.executeBatch(), new int[]{0, 0});
+            }
+            try (PreparedStatement create = ddlConnection.prepareStatement(
+                    format("CREATE INDEX %s ON %s (ddl_bp_bin)", index, TABLE_NAME))) {
+                create.addBatch();
+                assertEquals(create.executeBatch(), new int[]{0});
+            } finally {
+                try (Statement statement = ddlConnection.createStatement()) {
+                    dropIndexQuietly(statement, index);
+                }
+                deleteKeys(connection, "ddl_batch_rec");
+            }
+        }
+    }
+
+    private static void insertDdlBatchRecord(String bin) throws SQLException {
+        deleteKeys(connection, "ddl_batch_rec");
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (%s, %s) VALUES ('ddl_batch_rec', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, bin)), 1);
+        }
+    }
+
+    private static void dropIndexQuietly(Statement statement, String index) {
+        try {
+            statement.executeUpdate(format("DROP INDEX %s ON %s", index, TABLE_NAME));
+        } catch (SQLException ignore) {
+            // The index does not exist: the test dropped it.
+        }
+    }
+
+    @Test
     public void testExecuteLargeBatch() throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('large1', 1), ('large2', 2)",

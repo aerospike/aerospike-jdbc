@@ -9,6 +9,8 @@ import com.aerospike.client.policy.BatchDeletePolicy;
 import com.aerospike.client.policy.BatchPolicy;
 import com.aerospike.client.policy.BatchReadPolicy;
 import com.aerospike.client.policy.BatchWritePolicy;
+import com.aerospike.client.policy.InfoPolicy;
+import com.aerospike.client.policy.Policy;
 import com.aerospike.client.policy.QueryPolicy;
 import com.aerospike.client.policy.RecordExistsAction;
 import com.aerospike.client.policy.ScanPolicy;
@@ -29,12 +31,14 @@ public class PolicyBuilder {
         ScanPolicy scanPolicy = new ScanPolicy(client.getScanPolicyDefault());
         scanPolicy.maxRecords = Objects.isNull(query.getLimit()) ? 0 : query.getLimit();
         scanPolicy.filterExp = query.toFilterExpression(true);
+        applyTimeout(scanPolicy, query);
         return scanPolicy;
     }
 
     public QueryPolicy buildQueryPolicy(AerospikeQuery query) {
         QueryPolicy queryPolicy = new QueryPolicy(client.getQueryPolicyDefault());
         queryPolicy.filterExp = query.toFilterExpression(true);
+        applyTimeout(queryPolicy, query);
         return queryPolicy;
     }
 
@@ -57,6 +61,7 @@ public class PolicyBuilder {
         WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
         writePolicy.filterExp = query.toFilterExpression(true);
         writePolicy.txn = query.getTxn();
+        applyTimeout(writePolicy, query);
         return writePolicy;
     }
 
@@ -73,6 +78,7 @@ public class PolicyBuilder {
         writePolicy.txn = query.getTxn();
         writePolicy.filterExp = filter;
         writePolicy.failOnFilteredOut = true;
+        applyTimeout(writePolicy, query);
         return writePolicy;
     }
 
@@ -95,6 +101,7 @@ public class PolicyBuilder {
         WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
         writePolicy.sendKey = false;
         writePolicy.txn = query.getTxn();
+        applyTimeout(writePolicy, query);
         return writePolicy;
     }
 
@@ -105,6 +112,7 @@ public class PolicyBuilder {
     public BatchPolicy buildBatchParentPolicyWrite(AerospikeQuery query) {
         BatchPolicy batchPolicy = new BatchPolicy(client.getBatchParentPolicyWriteDefault());
         batchPolicy.txn = query.getTxn();
+        applyTimeout(batchPolicy, query);
         return batchPolicy;
     }
 
@@ -114,6 +122,7 @@ public class PolicyBuilder {
     public BatchPolicy buildBatchPolicyDefault(AerospikeQuery query) {
         BatchPolicy batchPolicy = new BatchPolicy(client.getBatchPolicyDefault());
         batchPolicy.txn = query.getTxn();
+        applyTimeout(batchPolicy, query);
         return batchPolicy;
     }
 
@@ -226,6 +235,7 @@ public class PolicyBuilder {
         // Report filtered-out records as failures, as a batch does, instead of as successful writes.
         writePolicy.failOnFilteredOut = true;
         writePolicy.txn = query.getTxn();
+        applyTimeout(writePolicy, query);
         return writePolicy;
     }
 
@@ -233,6 +243,7 @@ public class PolicyBuilder {
         WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
         writePolicy.recordExistsAction = RecordExistsAction.CREATE_ONLY;
         writePolicy.txn = query.getTxn();
+        applyTimeout(writePolicy, query);
         return writePolicy;
     }
 
@@ -240,6 +251,59 @@ public class PolicyBuilder {
         WritePolicy writePolicy = new WritePolicy(client.getWritePolicyDefault());
         writePolicy.recordExistsAction = RecordExistsAction.UPDATE_ONLY;
         writePolicy.txn = query.getTxn();
+        applyTimeout(writePolicy, query);
         return writePolicy;
+    }
+
+    /**
+     * Policy for the info command of a TRUNCATE. It reads {@code timeout} only.
+     *
+     * @return the policy, or {@code null} if the query has no timeout, so that the client uses its default
+     */
+    public InfoPolicy buildInfoPolicy(AerospikeQuery query) {
+        if (query.getQueryTimeoutMs() <= 0) {
+            return null;
+        }
+        InfoPolicy infoPolicy = new InfoPolicy(client.getInfoPolicyDefault());
+        infoPolicy.timeout = query.getQueryTimeoutMs();
+        return infoPolicy;
+    }
+
+    /**
+     * Policy for the info command of CREATE INDEX or DROP INDEX. It reads {@code socketTimeout} only.
+     *
+     * @return the policy, or {@code null} if the query has no timeout, so that the client uses its default
+     */
+    public Policy buildIndexPolicy(AerospikeQuery query) {
+        if (query.getQueryTimeoutMs() <= 0) {
+            return null;
+        }
+        Policy policy = new Policy(client.getWritePolicyDefault());
+        policy.setTimeout(query.getQueryTimeoutMs());
+        return policy;
+    }
+
+    /**
+     * Policy for the asynchronous read of records by primary key. It does not join the transaction.
+     *
+     * @return the policy, or {@code null} if the query has no timeout, so that the client uses its default
+     */
+    public BatchPolicy buildBatchReadAsyncPolicy(AerospikeQuery query) {
+        if (query.getQueryTimeoutMs() <= 0) {
+            return null;
+        }
+        BatchPolicy batchPolicy = new BatchPolicy(client.getBatchPolicyDefault());
+        batchPolicy.totalTimeout = query.getQueryTimeoutMs();
+        return batchPolicy;
+    }
+
+    /**
+     * Sets {@code totalTimeout} to the query timeout of the statement, if it is set. The client does not wait
+     * longer than {@code totalTimeout} for a socket read, so it is enough to change this field.
+     */
+    private static void applyTimeout(Policy policy, AerospikeQuery query) {
+        if (query.getQueryTimeoutMs() > 0) {
+            policy.totalTimeout = query.getQueryTimeoutMs();
+        }
     }
 }

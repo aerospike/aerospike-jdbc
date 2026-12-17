@@ -124,6 +124,78 @@ public class PreparedQueriesTest {
     }
 
     @Test
+    public void testExecuteLargeUpdate() throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int2) VALUES (?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            insert.setString(1, "lu1");
+            insert.setInt(2, 1);
+            assertEquals(insert.executeLargeUpdate(), 1L);
+            assertEquals(insert.getLargeUpdateCount(), 1L);
+
+            insert.setString(1, testRecord.getPrimaryKey());
+            SQLException e = expectThrows(SQLException.class, insert::executeLargeUpdate);
+            assertEquals(e.getSQLState(), "23000");
+            assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+        }
+        try (PreparedStatement update = connection.prepareStatement(format(
+                "UPDATE %s SET int2=? WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            update.setInt(1, 5);
+            update.setString(2, "lu1");
+            assertEquals(update.executeLargeUpdate(), 1L);
+        }
+        try (PreparedStatement delete = connection.prepareStatement(format(
+                "DELETE FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            delete.setString(1, "lu1");
+            assertEquals(delete.executeLargeUpdate(), 1L);
+        }
+    }
+
+    @Test
+    public void testQueryTimeoutSmoke() throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int1, int2) VALUES (?, ?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            insert.setQueryTimeout(10);
+            assertEquals(insert.getQueryTimeout(), 10);
+            insert.setString(1, "qt1");
+            insert.setInt(2, 5);
+            insert.setInt(3, 1);
+            assertEquals(insert.executeUpdate(), 1);
+
+            insert.setString(1, "qt2");
+            insert.addBatch();
+            insert.setString(1, "qt3");
+            insert.addBatch();
+            assertEquals(insert.executeBatch(), new int[]{1, 1});
+        }
+        try (PreparedStatement select = connection.prepareStatement(format(
+                "SELECT int2 FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            select.setQueryTimeout(10);
+            select.setString(1, "qt1");
+            try (ResultSet resultSet = select.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt("int2"), 1);
+            }
+        }
+        try (PreparedStatement scan = connection.prepareStatement(format(
+                "SELECT count(*) FROM %s WHERE int1 = ?", TABLE_NAME))) {
+            scan.setQueryTimeout(10);
+            scan.setInt(1, 5);
+            try (ResultSet resultSet = scan.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt(1), 3);
+            }
+        }
+        try (PreparedStatement delete = connection.prepareStatement(format(
+                "DELETE FROM %s WHERE %s IN (?, ?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            delete.setQueryTimeout(10);
+            delete.setString(1, "qt1");
+            delete.setString(2, "qt2");
+            delete.setString(3, "qt3");
+            assertEquals(delete.executeUpdate(), 3);
+        }
+    }
+
+    @Test
     public void testSelectQuery() throws SQLException {
         PreparedStatement statement = null;
         ResultSet resultSet = null;

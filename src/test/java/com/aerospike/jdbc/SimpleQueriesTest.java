@@ -15,6 +15,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Objects;
@@ -382,6 +383,114 @@ public class SimpleQueriesTest {
                     "UPDATE no_such_namespace.%s SET int2=1 WHERE %s='a'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)));
             assertEquals(statement.getUpdateCount(), -1);
             assertNull(statement.getResultSet());
+        }
+    }
+
+    @Test
+    public void testExecuteLargeUpdate() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeLargeUpdate(format("INSERT INTO %s (%s, int2) VALUES ('lu1', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1L);
+            assertEquals(statement.executeLargeUpdate(format("UPDATE %s SET int2=5 WHERE %s='lu1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1L);
+            assertEquals(statement.executeLargeUpdate(format("UPDATE %s SET int2=9 WHERE int1 = 11100", TABLE_NAME)),
+                    1L);
+            assertEquals(statement.executeLargeUpdate(format("DELETE FROM %s WHERE %s='lu1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1L);
+
+            String update = format("UPDATE %s SET int2=3 WHERE %s='key1'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME);
+            assertEquals(statement.executeLargeUpdate(update, Statement.NO_GENERATED_KEYS), 1L);
+            assertEquals(statement.executeLargeUpdate(update, (int[]) null), 1L);
+            assertEquals(statement.executeLargeUpdate(update, new int[0]), 1L);
+            assertEquals(statement.executeLargeUpdate(update, (String[]) null), 1L);
+            assertEquals(statement.executeLargeUpdate(update, new String[0]), 1L);
+
+            assertThrows(SQLFeatureNotSupportedException.class,
+                    () -> statement.executeLargeUpdate(update, Statement.RETURN_GENERATED_KEYS));
+            assertThrows(SQLFeatureNotSupportedException.class,
+                    () -> statement.executeLargeUpdate(update, new int[]{1}));
+            assertThrows(SQLFeatureNotSupportedException.class,
+                    () -> statement.executeLargeUpdate(update, new String[]{"id"}));
+
+            SQLException e = expectThrows(SQLException.class, () -> statement.executeLargeUpdate(format(
+                    "INSERT INTO %s (%s, int2) VALUES ('key1', 77)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)));
+            assertEquals(e.getSQLState(), "23000");
+            assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+        }
+    }
+
+    @Test
+    public void testGetLargeUpdateCount() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertFalse(statement.execute(format("UPDATE %s SET int2=2 WHERE %s='key1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)));
+            assertEquals(statement.getUpdateCount(), 1);
+            assertEquals(statement.getLargeUpdateCount(), 1L);
+
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT * FROM %s WHERE %s='key1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+                assertTrue(resultSet.next());
+            }
+            assertEquals(statement.getLargeUpdateCount(), -1L);
+
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=2 WHERE %s='key1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            expectThrows(SQLException.class, () -> statement.executeUpdate(format(
+                    "UPDATE no_such_namespace.%s SET int2=1 WHERE %s='a'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)));
+            assertEquals(statement.getLargeUpdateCount(), -1L);
+
+            statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('lb1', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+            statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('lb2', 2)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+            assertEquals(statement.executeBatch(), new int[]{1, 1});
+            assertEquals(statement.getLargeUpdateCount(), 2L);
+            assertEquals(statement.getUpdateCount(), 2);
+        }
+    }
+
+    @Test
+    public void testQueryTimeoutSmoke() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(10);
+            assertEquals(statement.getQueryTimeout(), 10);
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (%s, int1, int2) VALUES ('qt1', 5, 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=2 WHERE %s='qt1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            assertEquals(statement.executeUpdate(format("UPDATE %s SET int2=3 WHERE int1 = 5", TABLE_NAME)), 1);
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT int2 FROM %s WHERE %s='qt1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt("int2"), 3);
+            }
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT count(*) FROM %s WHERE %s='qt1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt(1), 1);
+            }
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT count(*) FROM %s WHERE int1 = 5",
+                    TABLE_NAME))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt(1), 1);
+            }
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT * FROM %s WHERE int1 > 0", TABLE_NAME))) {
+                int rows = 0;
+                while (resultSet.next()) {
+                    rows++;
+                }
+                assertEquals(rows, 2);
+            }
+
+            statement.addBatch(format("INSERT INTO %s (%s, int1) VALUES ('qt2', 7)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+            statement.addBatch(format("UPDATE %s SET int2=4 WHERE %s='qt2'", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME));
+            statement.addBatch(format("UPDATE %s SET int2=6 WHERE int1 = 7", TABLE_NAME));
+            assertEquals(statement.executeBatch(), new int[]{1, 1, 1});
+
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE %s='qt1'",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+            assertEquals(statement.executeUpdate(format("DELETE FROM %s WHERE int1 = 7", TABLE_NAME)), 1);
         }
     }
 

@@ -582,17 +582,23 @@ TRUNCATE TABLE port_list;
 DELETE FROM port_list;
 ```
 
+The update count is `0`.
+
 ## CREATE INDEX
 
 ```sql
 CREATE INDEX port_idx ON port_list (port);
 ```
 
+The update count is `0`.
+
 ## DROP INDEX
 
 ```sql
 DROP INDEX port_idx ON port_list;
 ```
+
+The update count is `0`.
 
 ## Prepared Statements
 The JDBC driver supports [PreparedStatement](https://docs.oracle.com/javase/8/docs/api/java/sql/PreparedStatement.html)
@@ -685,7 +691,7 @@ Batch execution semantics:
   sends a single-record command for each record instead, with the same update counts.
 * Commands are applied in order; commands that touch the same key are never reordered.
 * The update count of each command is the number of affected records. An UPDATE or DELETE
-  of a key that does not exist reports `0`.
+  of a key that does not exist reports `0`. `TRUNCATE TABLE`, `CREATE INDEX` and `DROP INDEX` report `0`.
 * An UPDATE or DELETE by `__key` also applies the remaining WHERE conditions, for example
   `WHERE __key = 'ssh' AND port = 22`. A record that does not match them is not changed and is not
   counted. `executeUpdate()` follows the same rules.
@@ -712,6 +718,45 @@ for any other error. `getErrorCode()` returns the Aerospike result code, and the
 many records were written. The cause is the `AerospikeException`. An UPDATE or DELETE of a key that
 does not exist, or of a record that does not match the remaining WHERE conditions, returns `0` and
 does not throw.
+
+## Statement settings
+
+`executeLargeUpdate()` and `getLargeUpdateCount()` are supported on `Statement` and `PreparedStatement`.
+They return the same count as `executeUpdate()` and `getUpdateCount()`, as a `long` value.
+
+`Statement.setQueryTimeout(seconds)` limits each command that the statement sends to the database:
+* A positive value sets `totalTimeout` of the policy of the command to this number of seconds. It overrides
+  the `totalTimeout` connection parameter and `Connection.setNetworkTimeout()` for this statement.
+  The client does not wait longer than `totalTimeout` for a socket read, so a `socketTimeout` that is
+  larger than the query timeout is also limited. A smaller `socketTimeout` still applies to each socket read.
+  The client default `socketTimeout` is 30 seconds, and writes are not retried by default (`maxRetries=0`).
+  So `setQueryTimeout(60)` on a write can still fail with a timeout after 30 seconds. Set `socketTimeout`
+  in the connection URL to wait longer.
+  `connectTimeout` is not changed, so a connection attempt can take longer than the query timeout.
+* `0` (the default) keeps the configured timeouts. A negative value throws `SQLException`.
+* The limit applies to the commands of INSERT, UPDATE, DELETE and SELECT statements, to the
+  commands of `executeBatch()`, and to TRUNCATE TABLE, CREATE INDEX and DROP INDEX. It applies to each
+  command, not to the whole statement. A scan, a secondary index query and a primary key read are one command
+  each, so the limit covers the whole scan or query. For a SELECT, the time that the application needs to read the
+  `ResultSet` also counts, because the records are streamed while the command runs.
+* The helper calls that read the schema or the server information (schema sampling, the set index, the
+  record count, the server version, the secondary index list and the index statistics) are not limited.
+  Without a query timeout, TRUNCATE TABLE follows `Connection.setNetworkTimeout()`.
+
+If the database reports a timeout (result code 9) while `executeUpdate()`, `executeQuery()` or `execute()` runs, the
+method throws `SQLTimeoutException` with SQLState `HY000` and vendor code `9`. The cause is the `AerospikeException`.
+This includes an INSERT, an UPDATE or a DELETE (also with a scan), TRUNCATE TABLE, CREATE INDEX, DROP INDEX, and
+`SELECT count(*)`. `executeBatch()` throws `BatchUpdateException` with error code `9`.
+Writes that time out may have been applied.
+
+`executeQuery()` of a SELECT that streams records (a scan, a secondary index query, or a read by `__key`) returns
+before the database has answered. A timeout that happens later is thrown by `ResultSet.next()` as an unchecked
+`AerospikeException` with result code `9`, not as `SQLTimeoutException`.
+
+```java
+stmt.setQueryTimeout(5); // seconds
+stmt.executeUpdate("DELETE FROM port_list WHERE port > 1024");
+```
 
 ## Transactions
 **Note:** Wrapping multiple commands in a transaction requires Aerospike Database version 8.0+. Requires the namespace to be configured up with [`strong-consistency true`](https://aerospike.com/docs/server/operations/configure/consistency).

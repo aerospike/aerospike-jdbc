@@ -10,6 +10,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -123,10 +124,26 @@ public final class TestUtil {
      * (for example {@code "&batchSkipDuplicateKeys=true"}, or an empty string).
      */
     public static Connection openConnection(String extraParams) throws SQLException {
-        String url = format("jdbc:aerospike:%s:%d/%s?sendKey=true&refuseScan=false%s%s",
+        return DriverManager.getConnection(url(extraParams));
+    }
+
+    /**
+     * Opens a connection like {@link #openConnection}, which behaves as a server before 6.0:
+     * its statements use the single-record fallback paths instead of batch operations.
+     */
+    public static FallbackConnection openFallbackConnection(String extraParams) throws SQLException {
+        try {
+            Class.forName("com.aerospike.jdbc.AerospikeDriver");
+        } catch (ClassNotFoundException e) {
+            throw new SQLException(e);
+        }
+        return new FallbackConnection(url(extraParams), new Properties());
+    }
+
+    private static String url(String extraParams) {
+        return format("jdbc:aerospike:%s:%d/%s?sendKey=true&refuseScan=false%s%s",
                 HOSTNAME, PORT, NAMESPACE, durableDeleteUrlSuffixIfStrongConsistency(HOSTNAME, PORT, NAMESPACE),
                 extraParams);
-        return DriverManager.getConnection(url);
     }
 
     /**
