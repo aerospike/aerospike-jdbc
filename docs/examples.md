@@ -779,6 +779,9 @@ commit or rollback are issued. A new transaction begins automatically after eith
 All writes run in the transaction. Of the reads, `SELECT` and `SELECT COUNT(*)` that address records by `__key`
 (see [Filtering by `__key`](#filtering-by-__key)) run in the transaction, so they see its uncommitted writes.
 The records that they read are verified at commit: the commit fails if another client changed one of them.
+If the namespace cannot run transactions (a server before 8.0, or a namespace without strong consistency,
+which includes every Community Edition namespace), these reads run outside the transaction, so they also work
+with auto-commit off.
 Scans and secondary index queries do not run in the transaction.
 
 In a data browser like DBeaver, the UI has buttons to control switching the auto-commit on and off, along with commit and rollback buttons.

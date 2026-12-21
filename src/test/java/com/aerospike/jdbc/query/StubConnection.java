@@ -35,7 +35,19 @@ final class StubConnection {
     }
 
     static Statement statement(IAerospikeClient client, boolean batchOpsSupported, Properties driverProperties) {
-        AerospikeConnection connection = connection(client, batchOpsSupported, driverProperties);
+        return statement(connection(client, batchOpsSupported, driverProperties));
+    }
+
+    /**
+     * A statement whose connection reports the given server capabilities.
+     */
+    static Statement statement(IAerospikeClient client, AerospikeVersion version) {
+        Connection connection = (Connection) connection(client, true, new Properties());
+        connection.version = version;
+        return statement(connection);
+    }
+
+    private static Statement statement(AerospikeConnection connection) {
         return (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(),
                 new Class<?>[]{Statement.class}, (proxy, method, args) -> {
                     if (method.getName().equals("getConnection")) {

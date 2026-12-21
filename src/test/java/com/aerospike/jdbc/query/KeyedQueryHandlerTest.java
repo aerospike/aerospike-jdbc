@@ -8,6 +8,7 @@ import com.aerospike.client.Key;
 import com.aerospike.client.Record;
 import com.aerospike.client.ResultCode;
 import com.aerospike.client.ScanCallback;
+import com.aerospike.client.Txn;
 import com.aerospike.client.async.EventLoop;
 import com.aerospike.client.exp.Expression;
 import com.aerospike.client.listener.BatchSequenceListener;
@@ -20,6 +21,7 @@ import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.DriverPolicy;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.util.AerospikeVersion;
 import com.aerospike.jdbc.util.WriteFailedException;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.testng.annotations.Test;
@@ -29,6 +31,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -219,6 +222,61 @@ public class KeyedQueryHandlerTest {
                     .execute(parse("SELECT * FROM jdbc WHERE __key IN ('a', 'b', 'c')")).getLeft();
             AerospikeException e = expectThrows(AerospikeException.class, resultSet::next);
             assertEquals(e.getResultCode(), ResultCode.INVALID_NODE_ERROR, "reported=" + failedKeyReported);
+        }
+    }
+
+    @Test(timeOut = 10000)
+    public void testReadByKeyJoinsTransactionOnlyIfSupported() throws SqlParseException, SQLException {
+        for (boolean supported : new boolean[]{true, false}) {
+            List<BatchPolicy> policies = new ArrayList<>();
+            List<String> namespaces = new ArrayList<>();
+            IAerospikeClient client = client((method, args) -> {
+                if (StubClient.is(method, "get", BatchPolicy.class, List.class)) {
+                    policies.add((BatchPolicy) args[0]);
+                    @SuppressWarnings("unchecked")
+                    List<BatchRead> records = (List<BatchRead>) args[1];
+                    records.forEach(read -> read.setRecord(new Record(null, 1, 0)));
+                    return true;
+                }
+                if (StubClient.is(method, "get", EventLoop.class, BatchSequenceListener.class, BatchPolicy.class,
+                        List.class)) {
+                    policies.add((BatchPolicy) args[2]);
+                    @SuppressWarnings("unchecked")
+                    List<BatchRead> records = (List<BatchRead>) args[3];
+                    records.forEach(read -> read.setError(ResultCode.KEY_NOT_FOUND_ERROR, false));
+                    ((BatchSequenceListener) args[1]).onSuccess();
+                    return null;
+                }
+                throw new UnsupportedOperationException(method.toString());
+            });
+            Statement statement = StubConnection.statement(client, new AerospikeVersion(client) {
+                @Override
+                public boolean isTransactionSupported(String namespace) {
+                    namespaces.add(namespace);
+                    return supported;
+                }
+            });
+            Txn txn = new Txn();
+            DriverPolicy driverPolicy = new DriverPolicy(new Properties());
+
+            AerospikeQuery count = parse("SELECT count(*) FROM jdbc WHERE __key = 'a'");
+            count.setTxn(txn);
+            ResultSet countResult = new SelectQueryHandler(client, statement, driverPolicy).execute(count).getLeft();
+            assertTrue(countResult.next());
+            assertEquals(countResult.getInt(1), 1);
+
+            AerospikeQuery select = parse("SELECT * FROM jdbc WHERE __key IN ('a', 'b')");
+            select.setTxn(txn);
+            assertFalse(new SelectQueryHandler(client, statement, driverPolicy).execute(select).getLeft().next());
+
+            assertEquals(namespaces, Arrays.asList("test", "test"));
+            assertEquals(policies.size(), 2);
+            assertSame(policies.get(0).txn, supported ? txn : null, "count, supported=" + supported);
+            if (supported) {
+                assertSame(policies.get(1).txn, txn, "select");
+            } else {
+                assertNull(policies.get(1), "select: no timeout and no transaction gives the client default");
+            }
         }
     }
 

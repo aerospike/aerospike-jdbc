@@ -56,6 +56,9 @@ public class SelectQueryHandler extends BaseQueryHandler {
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
         columns = databaseMetadata.getSchemaBuilder().getSchema(query.getCatalogTable());
         Optional<KeyedTargets> targets = KeyedTargets.of(query);
+        if (targets.isPresent()) {
+            leaveUnsupportedTransaction(query);
+        }
         if (query.isCount()) {
             return targets.isPresent()
                     ? executeCountByPrimaryKey(query, targets.get())
@@ -73,6 +76,19 @@ public class SelectQueryHandler extends BaseQueryHandler {
         }
         return secondaryIndex(query).map(secondaryIndex -> executeQuery(query, secondaryIndex))
                 .orElseGet(() -> executeScan(query));
+    }
+
+    /**
+     * Removes the transaction from a read by key if the namespace cannot run transactions (a server before 8.0,
+     * or a namespace without strong consistency). The server rejects such a read in a transaction, so with
+     * auto-commit off it is read outside the transaction.
+     */
+    private void leaveUnsupportedTransaction(AerospikeQuery query) {
+        if (query.getTxn() != null && !aerospikeVersion.isTransactionSupported(query.getCatalog())) {
+            logger.fine(() -> "Namespace " + query.getCatalog() + " cannot run transactions: read by key "
+                    + "outside the transaction");
+            query.setTxn(null);
+        }
     }
 
     private Pair<ResultSet, Integer> executeCountQuery(AerospikeQuery query) {
