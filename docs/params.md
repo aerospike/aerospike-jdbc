@@ -21,7 +21,7 @@ The optional configuration parameters include the following
 | loginTimeout         | 5000    | Login timeout in milliseconds                                                                                 | `ClientPolicy.loginTimeout`         |
 | tendInterval         | 1000    | Interval in milliseconds between cluster tends                                                                | `ClientPolicy.tendInterval`         |
 | timeout              | 1000    | Cluster tend info call timeout in milliseconds                                                                | `ClientPolicy.timeout`              |
-| totalTimeout         | 0       | Total transaction timeout in milliseconds                                                                     | `Policy.totalTimeout`               |
+| totalTimeout         | 0       | Total transaction timeout in milliseconds. `Statement.setQueryTimeout()` overrides it for one statement       | `Policy.totalTimeout`               |
 | useServicesAlternate | `false` | Use "services-alternate" instead of "services" for cluster tending                                            | `ClientPolicy.useServicesAlternate` |
 | sendKey              | `false` | Send user key on both reads and writes                                                                        | `Policy.sendKey`                    |
 | durableDelete        | `false` | If the transaction results in a record deletion, leave a tombstone for the record                             | `Policy.durableDelete`              |
@@ -43,5 +43,5 @@ Consider setting a custom value if really necessary.
 | txnTimeoutSeconds       | 10      | Multi-record transaction timeout in seconds                            |
 | refuseScan              | `true`  | Fail a query with error code 201 if no usable secondary index is found |
 | queryLimit              | 0       | An implicit `LIMIT` to prevent queries from running unbounded          |
-| batchSkipDuplicateKeys  | `false` | Report a batch INSERT row skipped on an existing key as update count `0` instead of failing it |
+| batchSkipDuplicateKeys  | `false` | Report an INSERT row skipped on an existing key as update count `0` instead of failing it, for `executeBatch()` and `executeUpdate()` |
 | mapAsJson               | `false` | Return map bins as JSON strings, see [examples](examples.md)           |

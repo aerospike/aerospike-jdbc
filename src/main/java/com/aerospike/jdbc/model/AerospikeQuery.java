@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 import static com.aerospike.jdbc.util.Constants.DEFAULT_SCHEMA_NAME;
 import static com.aerospike.jdbc.util.Constants.PRIMARY_KEY_COLUMN_NAME;
@@ -45,6 +46,7 @@ public class AerospikeQuery {
     private List<String> columns;
 
     private Txn txn;
+    private int queryTimeoutMs;
 
     public AerospikeQuery() {
         this.queryType = QueryType.UNKNOWN;
@@ -162,6 +164,14 @@ public class AerospikeQuery {
         this.txn = txn;
     }
 
+    public int getQueryTimeoutMs() {
+        return queryTimeoutMs;
+    }
+
+    public void setQueryTimeoutMs(int queryTimeoutMs) {
+        this.queryTimeoutMs = queryTimeoutMs;
+    }
+
     public String[] columnBins() {
         String[] binNames = columns.stream()
                 .filter(c -> !Objects.equals(c, ASTERISK))
@@ -170,11 +180,28 @@ public class AerospikeQuery {
         return binNames.length == 0 ? null : binNames;
     }
 
+    /**
+     * Returns the primary keys that the WHERE clause restricts the records to.
+     * For an AND predicate, the result is the intersection of the key sets.
+     * An empty list means either no key restriction or that no key can match.
+     *
+     * @return the restricted primary keys, or an empty list
+     * @deprecated use {@link #primaryKeyRestriction()} to distinguish no restriction from no matching key
+     */
+    @Deprecated
     public Collection<Object> getPrimaryKeys() {
         if (predicate != null) {
             return predicate.getPrimaryKeys();
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * The primary keys the WHERE clause restricts the records to, or empty if it does not restrict the key.
+     * A present but empty collection means that no record can match.
+     */
+    public Optional<Collection<Object>> primaryKeyRestriction() {
+        return predicate == null ? Optional.empty() : predicate.primaryKeyRestriction();
     }
 
     public boolean isPrimaryKeyOnly() {

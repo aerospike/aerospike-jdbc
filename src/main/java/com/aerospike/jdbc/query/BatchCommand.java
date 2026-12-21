@@ -36,11 +36,10 @@ public final class BatchCommand {
     /**
      * Creates a command from a fully parsed query.
      */
-    @SuppressWarnings("unchecked")
     public static BatchCommand of(AerospikeQuery query) {
         List<List<Object>> rows = null;
         if (query.getQueryType() == QueryType.INSERT) {
-            rows = (List<List<Object>>) (List<?>) query.getValues();
+            rows = InsertQueryHandler.rows(query);
         }
         return new BatchCommand(query, rows);
     }
@@ -68,7 +67,7 @@ public final class BatchCommand {
     }
 
     /**
-     * INSERT rows; {@code null} for other statement types. The rows are not copied and must not be modified.
+     * INSERT rows; {@code null} for other statement types. Not copied; the driver never modifies them.
      */
     public List<List<Object>> getRows() {
         return rows;
@@ -83,7 +82,7 @@ public final class BatchCommand {
                 return true;
             case UPDATE:
             case DELETE:
-                return !query.getPrimaryKeys().isEmpty();
+                return query.primaryKeyRestriction().isPresent();
             default:
                 return false;
         }

@@ -1,6 +1,8 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.AerospikeException;
 import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.ResultCode;
 import com.aerospike.client.Txn;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.Pair;
@@ -10,11 +12,14 @@ import com.aerospike.jdbc.query.QueryPerformer;
 import com.aerospike.jdbc.sql.AerospikeRecordResultSet;
 import com.aerospike.jdbc.sql.SimpleWrapper;
 import com.aerospike.jdbc.util.AuxStatementParser;
+import com.aerospike.jdbc.util.BatchUpdateCounts;
+import com.aerospike.jdbc.util.WriteFailedException;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.SQLTimeoutException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -62,15 +67,53 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
     }
 
     protected void runQuery(AerospikeQuery query) throws SQLException {
+        query.setQueryTimeoutMs(queryTimeoutMs());
         Pair<ResultSet, Integer> result;
         try {
             result = QueryPerformer.executeQuery(client, this, query,
                     connection.getConfiguration().getDriverPolicy());
+        } catch (WriteFailedException e) {
+            resultSet = null;
+            updateCount = -1;
+            throw mapTimeout(e.toSQLException());
         } catch (Exception e) {
-            throw new SQLException(e);
+            resultSet = null;
+            updateCount = -1;
+            throw mapTimeout(toSqlException(e));
         }
         resultSet = result.getLeft();
         updateCount = result.getRight();
+    }
+
+    /**
+     * Converts a failure to a {@link SQLException}. If an {@link AerospikeException} is in the cause chain,
+     * its result code is the vendor code and gives the SQLState.
+     */
+    private static SQLException toSqlException(Exception e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof AerospikeException) {
+                int resultCode = ((AerospikeException) t).getResultCode();
+                return new SQLException(e.toString(), BatchUpdateCounts.sqlStateOf(resultCode), resultCode, e);
+            }
+        }
+        return new SQLException(e);
+    }
+
+    /**
+     * Returns a {@link SQLTimeoutException} for an Aerospike TIMEOUT (result code 9). It has the SQLState,
+     * vendor code, message and cause of the given exception. Any other exception is returned as it is.
+     */
+    private static SQLException mapTimeout(SQLException e) {
+        return e.getErrorCode() == ResultCode.TIMEOUT
+                ? new SQLTimeoutException(e.getMessage(), e.getSQLState(), e.getErrorCode(), e.getCause())
+                : e;
+    }
+
+    /**
+     * Returns the query timeout in milliseconds, limited to the {@code int} range.
+     */
+    private int queryTimeoutMs() {
+        return (int) Math.min(queryTimeout * 1000L, Integer.MAX_VALUE);
     }
 
     protected AerospikeQuery parseQuery(String sql, List<Object> sqlParameters) throws SQLException {
@@ -87,6 +130,11 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
     public int executeUpdate(String sql) throws SQLException {
         executeQuery(sql);
         return updateCount;
+    }
+
+    @Override
+    public long executeLargeUpdate(String sql) throws SQLException {
+        return executeUpdate(sql);
     }
 
     @Override
@@ -134,8 +182,21 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
         return queryTimeout;
     }
 
+    /**
+     * Sets the time limit of each command that the statement sends to the server.
+     * A positive value sets {@code totalTimeout} of the policy of the command to this number of seconds.
+     * It overrides the {@code totalTimeout} URL parameter and {@link Connection#setNetworkTimeout}.
+     * Zero keeps the configured timeouts. The helper calls that read the schema or the server information
+     * are not limited.
+     *
+     * @param seconds the limit in seconds, or zero for the configured timeouts
+     * @throws SQLException if the value is negative
+     */
     @Override
-    public void setQueryTimeout(int seconds) {
+    public void setQueryTimeout(int seconds) throws SQLException {
+        if (seconds < 0) {
+            throw new SQLException("Query timeout must not be negative: " + seconds);
+        }
         this.queryTimeout = seconds;
     }
 
@@ -269,8 +330,10 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
 
     protected int[] runBatch(List<BatchCommand> commands) throws SQLException {
         Txn txn = connection.getTxn();
+        int timeoutMs = queryTimeoutMs();
         for (BatchCommand command : commands) {
             command.getQuery().setTxn(txn);
+            command.getQuery().setQueryTimeoutMs(timeoutMs);
         }
         resultSet = null;
         updateCount = -1;
@@ -292,6 +355,26 @@ public class AerospikeStatement implements Statement, SimpleWrapper {
     @Override
     public ResultSet getGeneratedKeys() {
         return null;
+    }
+
+    @Override
+    public long executeLargeUpdate(String sql, int autoGeneratedKeys) throws SQLException {
+        return executeUpdate(sql, autoGeneratedKeys);
+    }
+
+    @Override
+    public long executeLargeUpdate(String sql, int[] columnIndexes) throws SQLException {
+        return executeUpdate(sql, columnIndexes);
+    }
+
+    @Override
+    public long executeLargeUpdate(String sql, String[] columnNames) throws SQLException {
+        return executeUpdate(sql, columnNames);
+    }
+
+    @Override
+    public long getLargeUpdateCount() {
+        return getUpdateCount();
     }
 
     @Override

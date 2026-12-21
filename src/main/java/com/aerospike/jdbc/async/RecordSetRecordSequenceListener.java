@@ -40,10 +40,11 @@ public class RecordSetRecordSequenceListener implements RecordSequenceListener {
     public void onFailure(AerospikeException exception) {
         if (exception.getResultCode() == ResultCode.QUERY_TERMINATED) {
             logger.warning(exception::getMessage);
+            recordSet.abort();
         } else {
             logger.log(Level.SEVERE, "Aerospike listener failure", exception);
+            recordSet.abort(exception);
         }
-        recordSet.abort();
     }
 
     public RecordSet getRecordSet() {

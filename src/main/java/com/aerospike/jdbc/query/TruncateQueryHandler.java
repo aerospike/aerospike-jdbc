@@ -19,8 +19,8 @@ public class TruncateQueryHandler extends BaseQueryHandler {
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
         logger.info("TRUNCATE/DROP statement");
-        client.truncate(null, query.getCatalog(), query.getSetName(), null);
+        client.truncate(policyBuilder.buildInfoPolicy(query), query.getCatalog(), query.getSetName(), null);
 
-        return new Pair<>(emptyRecordSet(query), 1);
+        return new Pair<>(emptyRecordSet(query), 0);
     }
 }

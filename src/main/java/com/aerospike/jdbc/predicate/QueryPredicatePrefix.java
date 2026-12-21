@@ -30,6 +30,14 @@ public class QueryPredicatePrefix implements QueryPredicate {
     }
 
     @Override
+    public KeyedCondition bindKey(Object key) {
+        if (operator == OperatorUnary.NOT) {
+            return right.bindKey(key).not();
+        }
+        return KeyedCondition.residual(toFilterExpression(true));
+    }
+
+    @Override
     public Optional<Filter> toFilter(String binName) {
         return Optional.empty();
     }

@@ -1,5 +1,8 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.Key;
+import com.aerospike.client.Record;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeClass;
@@ -13,6 +16,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -281,6 +285,49 @@ public class ArrayTypeTest {
         } finally {
             closeQuietly(rs);
             closeQuietly(selectStmt);
+        }
+    }
+
+    @Test
+    public void testWriteArrayLiteralBeforeKey() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (list_col, %s) VALUES (ARRAY['a', 'b'], '%s')",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, TEST_KEY)), 1);
+        }
+        assertEquals(selectList("list_col"), Arrays.asList("a", "b"));
+    }
+
+    @Test
+    public void testWriteOnlyListParameters() throws SQLException {
+        String insertQuery = format("INSERT INTO %s (list_col, list_col2, %s) VALUES (?, ?, '%s')",
+                TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, TEST_KEY);
+        try (PreparedStatement statement = connection.prepareStatement(insertQuery)) {
+            statement.setObject(1, Arrays.asList("x1", "x2"));
+            statement.setObject(2, Arrays.asList(1, 2));
+            assertEquals(statement.executeUpdate(), 1);
+        }
+
+        // The raw client is used because the table schema is cached per connection.
+        IAerospikeClient client = ((AerospikeConnection) connection).getClient();
+        List<Record> records = new ArrayList<>();
+        client.scanAll(null, NAMESPACE, TABLE_NAME, (key, rec) -> {
+            synchronized (records) {
+                records.add(rec);
+            }
+        });
+        assertEquals(records.size(), 1);
+        Record rec = client.get(null, new Key(NAMESPACE, TABLE_NAME, TEST_KEY));
+        assertNotNull(rec);
+        assertEquals(rec.getList("list_col"), Arrays.asList("x1", "x2"));
+        assertEquals(rec.getList("list_col2"), Arrays.asList(1L, 2L));
+    }
+
+    private static Object selectList(String column) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(format("SELECT %s FROM %s WHERE %s='%s'",
+                     column, TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, TEST_KEY))) {
+            assertTrue(rs.next());
+            return rs.getObject(column);
         }
     }
 
