@@ -62,17 +62,22 @@ public class DeleteQueryHandler extends BaseQueryHandler {
 
             final WritePolicy deletePolicy = policyBuilder.buildDeleteWritePolicy(query);
             WriteResults results = newWriteResults(QueryType.DELETE);
-            for (KeyRecord r : listener.getRecordSet()) {
-                try {
-                    if (client.delete(deletePolicy, r.key)) {
-                        results.recordSuccess();
-                    } else {
-                        results.recordNotAffected();
+            try {
+                for (KeyRecord r : listener.getRecordSet()) {
+                    try {
+                        if (client.delete(deletePolicy, r.key)) {
+                            results.recordSuccess();
+                        } else {
+                            results.recordNotAffected();
+                        }
+                    } catch (AerospikeException e) {
+                        logAerospikeException(e);
+                        results.recordFailure(e);
                     }
-                } catch (AerospikeException e) {
-                    logAerospikeException(e);
-                    results.recordFailure(e);
                 }
+            } catch (AerospikeException e) {
+                logAerospikeException(e);
+                results.setScanFailure(e);
             }
 
             return new Pair<>(emptyRecordSet(query), results.toUpdateCount());

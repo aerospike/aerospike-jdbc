@@ -13,6 +13,10 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.logging.Logger;
@@ -162,5 +166,65 @@ public class TransactionTest {
             closeQuietly(resultSet);
         }
         connection.setAutoCommit(true);
+    }
+
+    @Test
+    public void testSelectAndCountByKeySeeUncommittedInsert() throws SQLException {
+        String whereKey2 = format(" FROM %s WHERE __key='key2'", TABLE_NAME);
+        String whereBoth = format(" FROM %s WHERE __key IN ('key1', 'key2')", TABLE_NAME);
+        connection.setAutoCommit(false);
+        try {
+            Statement statement = null;
+            try {
+                statement = connection.createStatement();
+                assertEquals(statement.executeUpdate(testRecord2.toInsertQuery()), 1);
+            } finally {
+                closeQuietly(statement);
+            }
+            assertEquals(selectKeys("SELECT *" + whereKey2), Collections.singletonList("key2"));
+            assertEquals(selectCount("SELECT count(*)" + whereKey2), 1);
+            assertEquals(selectKeys("SELECT *" + whereBoth), Arrays.asList("key1", "key2"));
+            assertEquals(selectCount("SELECT count(*)" + whereBoth), 2);
+            connection.rollback();
+        } finally {
+            connection.setAutoCommit(true);
+        }
+
+        assertEquals(selectKeys("SELECT *" + whereKey2), Collections.emptyList());
+        assertEquals(selectCount("SELECT count(*)" + whereKey2), 0);
+        assertEquals(selectKeys("SELECT *" + whereBoth), Collections.singletonList("key1"));
+        assertEquals(selectCount("SELECT count(*)" + whereBoth), 1);
+    }
+
+    private static List<String> selectKeys(String query) throws SQLException {
+        Statement statement = null;
+        ResultSet resultSet = null;
+        try {
+            statement = connection.createStatement();
+            resultSet = statement.executeQuery(query);
+            List<String> keys = new ArrayList<>();
+            while (resultSet.next()) {
+                keys.add(resultSet.getString(PRIMARY_KEY_COLUMN_NAME));
+            }
+            Collections.sort(keys);
+            return keys;
+        } finally {
+            closeQuietly(statement);
+            closeQuietly(resultSet);
+        }
+    }
+
+    private static int selectCount(String query) throws SQLException {
+        Statement statement = null;
+        ResultSet resultSet = null;
+        try {
+            statement = connection.createStatement();
+            resultSet = statement.executeQuery(query);
+            assertTrue(resultSet.next());
+            return resultSet.getInt(1);
+        } finally {
+            closeQuietly(statement);
+            closeQuietly(resultSet);
+        }
     }
 }

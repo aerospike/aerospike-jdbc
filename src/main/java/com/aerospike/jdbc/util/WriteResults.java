@@ -25,6 +25,7 @@ public final class WriteResults {
     private final AtomicInteger inDoubt = new AtomicInteger();
     private final AtomicReference<Failure> firstFailure = new AtomicReference<>();
     private final AtomicReference<AerospikeException> batchFailure = new AtomicReference<>();
+    private final AtomicReference<AerospikeException> scanFailure = new AtomicReference<>();
 
     public WriteResults(QueryType queryType, boolean skipDuplicateKeys) {
         this.queryType = queryType;
@@ -85,22 +86,30 @@ public final class WriteResults {
         batchFailure.compareAndSet(null, e);
     }
 
+    /**
+     * Records that the scan that finds the records of an UPDATE or DELETE failed. The records written before
+     * the failure stay written. Only the first scan failure is kept.
+     */
+    public void setScanFailure(AerospikeException e) {
+        scanFailure.compareAndSet(null, e);
+    }
+
     public int getWritten() {
         return written.get();
     }
 
     public boolean hasFailure() {
-        return firstFailure.get() != null || batchFailure.get() != null;
+        return firstFailure.get() != null || requestFailure() != null;
     }
 
     /**
-     * Returns the result code of the failure: the batch failure code if there is one, otherwise the code
-     * of the first failed record, or {@link ResultCode#OK} if nothing failed.
+     * Returns the result code of the failure: the batch or scan failure code if there is one, otherwise
+     * the code of the first failed record, or {@link ResultCode#OK} if nothing failed.
      */
     public int getFirstFailedResultCode() {
-        AerospikeException batch = batchFailure.get();
-        if (batch != null) {
-            return batch.getResultCode();
+        AerospikeException request = requestFailure();
+        if (request != null) {
+            return request.getResultCode();
         }
         Failure failure = firstFailure.get();
         return failure != null ? failure.resultCode : ResultCode.OK;
@@ -113,32 +122,46 @@ public final class WriteResults {
     /**
      * Returns the number of written records.
      *
-     * @throws WriteFailedException if a record or the batch failed
+     * @throws WriteFailedException if a record, the batch or the scan failed
      */
     public int toUpdateCount() {
         if (!hasFailure()) {
             return written.get();
         }
-        AerospikeException batch = batchFailure.get();
+        AerospikeException request = requestFailure();
         int resultCode = getFirstFailedResultCode();
         Failure failure = firstFailure.get();
-        Throwable cause = batch != null ? batch : failure.cause;
-        boolean causeIsReported = batch != null || failure.reported;
-        throw new WriteFailedException(buildMessage(resultCode, batch != null, cause, causeIsReported),
+        Throwable cause = request != null ? request : failure.cause;
+        boolean causeIsReported = request != null || failure.reported;
+        throw new WriteFailedException(buildMessage(resultCode, cause, causeIsReported),
                 resultCode, written.get(), cause);
     }
 
-    private String buildMessage(int resultCode, boolean batchRequestFailed, Throwable cause,
-                                boolean causeIsReported) {
+    private AerospikeException requestFailure() {
+        AerospikeException batch = batchFailure.get();
+        return batch != null ? batch : scanFailure.get();
+    }
+
+    private String buildMessage(int resultCode, Throwable cause, boolean causeIsReported) {
+        boolean scanFailed = batchFailure.get() == null && scanFailure.get() != null;
         StringBuilder sb = new StringBuilder().append(queryType).append(" failed: ");
-        if (batchRequestFailed) {
+        if (batchFailure.get() != null) {
             sb.append("the batch request failed, ");
         } else {
-            sb.append(failed.get()).append(" of ").append(attempted.get()).append(" records failed, ");
+            if (scanFailed) {
+                sb.append("the scan failed after ").append(attempted.get()).append(" records, ");
+            }
+            if (!scanFailed || failed.get() > 0) {
+                sb.append(failed.get()).append(" of ").append(attempted.get()).append(" records failed, ");
+            }
         }
-        sb.append(written.get()).append(" written; first failure: ")
-                .append(ResultCode.getResultString(resultCode))
-                .append(" (result code ").append(resultCode).append(')');
+        sb.append(written.get()).append(scanFailed ? " written; scan failure: " : " written; first failure: ");
+        appendResultCode(sb, resultCode);
+        Failure recordFailure = firstFailure.get();
+        if (scanFailed && recordFailure != null) {
+            sb.append("; first record failure: ");
+            appendResultCode(sb, recordFailure.resultCode);
+        }
         if (inDoubt.get() > 0) {
             sb.append("; ").append(inDoubt.get()).append(" record writes are in doubt and may have been applied");
         }
@@ -146,6 +169,10 @@ public final class WriteResults {
             sb.append("; cause: ").append(cause.getMessage());
         }
         return sb.toString();
+    }
+
+    private static void appendResultCode(StringBuilder sb, int resultCode) {
+        sb.append(ResultCode.getResultString(resultCode)).append(" (result code ").append(resultCode).append(')');
     }
 
     /**

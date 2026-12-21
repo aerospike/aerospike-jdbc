@@ -64,14 +64,19 @@ public class UpdateQueryHandler extends BaseQueryHandler {
                     query.getSetName());
 
             WriteResults results = newWriteResults(QueryType.UPDATE);
-            for (KeyRecord r : listener.getRecordSet()) {
-                try {
-                    client.put(writePolicy, r.key, bins);
-                    results.recordSuccess();
-                } catch (AerospikeException e) {
-                    logAerospikeException(e);
-                    results.recordFailure(e);
+            try {
+                for (KeyRecord r : listener.getRecordSet()) {
+                    try {
+                        client.put(writePolicy, r.key, bins);
+                        results.recordSuccess();
+                    } catch (AerospikeException e) {
+                        logAerospikeException(e);
+                        results.recordFailure(e);
+                    }
                 }
+            } catch (AerospikeException e) {
+                logAerospikeException(e);
+                results.setScanFailure(e);
             }
 
             return new Pair<>(emptyRecordSet(query), results.toUpdateCount());

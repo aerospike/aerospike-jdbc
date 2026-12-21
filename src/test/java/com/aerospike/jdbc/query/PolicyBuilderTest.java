@@ -27,6 +27,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
@@ -241,12 +242,20 @@ public class PolicyBuilderTest {
         client.getInfoPolicyDefault().timeout = 5000;
         PolicyBuilder builder = new PolicyBuilder(client);
         AerospikeQuery query = parse("SELECT * FROM jdbc WHERE __key='k'");
-        Txn txn = new Txn();
-        query.setTxn(txn);
 
         assertNull(builder.buildInfoPolicy(query));
         assertNull(builder.buildIndexPolicy(query));
         assertNull(builder.buildBatchReadAsyncPolicy(query));
+
+        Txn txn = new Txn();
+        query.setTxn(txn);
+        assertNull(builder.buildInfoPolicy(query));
+        assertNull(builder.buildIndexPolicy(query));
+        BatchPolicy inTxn = builder.buildBatchReadAsyncPolicy(query);
+        assertNotNull(inTxn, "buildBatchReadAsyncPolicy with a transaction");
+        assertSame(inTxn.txn, txn, "the async select by key joins the transaction");
+        assertEquals(inTxn.totalTimeout, 5000);
+        assertNotSame(inTxn, client.getBatchPolicyDefault());
 
         query.setQueryTimeoutMs(3000);
         InfoPolicy info = builder.buildInfoPolicy(query);
@@ -265,7 +274,7 @@ public class PolicyBuilderTest {
         BatchPolicy read = builder.buildBatchReadAsyncPolicy(query);
         assertNotNull(read, "buildBatchReadAsyncPolicy");
         assertEquals(read.totalTimeout, 3000);
-        assertNull(read.txn, "the async select by key does not join the transaction");
+        assertSame(read.txn, txn, "the async select by key joins the transaction");
         assertEquals(client.getBatchPolicyDefault().totalTimeout, 5000);
     }
 

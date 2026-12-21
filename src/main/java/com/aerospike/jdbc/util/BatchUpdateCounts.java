@@ -45,7 +45,7 @@ public final class BatchUpdateCounts {
                 return skipDuplicateKeys && resultCode == ResultCode.KEY_EXISTS_ERROR;
             case UPDATE:
             case DELETE:
-                return resultCode == ResultCode.KEY_NOT_FOUND_ERROR || resultCode == ResultCode.FILTERED_OUT;
+                return AerospikeUtils.isRecordNotFound(resultCode);
             default:
                 return false;
         }

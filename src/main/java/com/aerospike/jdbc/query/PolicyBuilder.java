@@ -284,16 +284,18 @@ public class PolicyBuilder {
     }
 
     /**
-     * Policy for the asynchronous read of records by primary key. It does not join the transaction.
+     * Policy for the asynchronous read of records by primary key. It joins the transaction of the query.
      *
-     * @return the policy, or {@code null} if the query has no timeout, so that the client uses its default
+     * @return the policy, or {@code null} if the query has no timeout and no transaction, so that the client
+     * uses its default
      */
     public BatchPolicy buildBatchReadAsyncPolicy(AerospikeQuery query) {
-        if (query.getQueryTimeoutMs() <= 0) {
+        if (query.getQueryTimeoutMs() <= 0 && query.getTxn() == null) {
             return null;
         }
         BatchPolicy batchPolicy = new BatchPolicy(client.getBatchPolicyDefault());
-        batchPolicy.totalTimeout = query.getQueryTimeoutMs();
+        batchPolicy.txn = query.getTxn();
+        applyTimeout(batchPolicy, query);
         return batchPolicy;
     }
 

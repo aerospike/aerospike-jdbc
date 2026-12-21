@@ -238,6 +238,10 @@ SELECT COUNT(*) FROM port_list WHERE __key IN ("ntp", "snmp") AND port < 150;
   matches.
 * A `WHERE` clause that no addressed key can satisfy, such as `__key = 'a' AND __key = 'b'`, reads and
   changes nothing and does not scan the set.
+* A key that does not exist or does not match the remaining conditions is skipped. If the read of a key
+  fails for another reason, for example an unavailable partition, the statement fails with the result code
+  of this key. `SELECT COUNT(*)` throws an `SQLException`. A `SELECT` can return some rows before
+  `ResultSet.next()` throws an `AerospikeException`.
 * Without an `=` or `IN` restriction on `__key`, for example `WHERE __key > 'a'`,
   `WHERE __key = 'a' OR __key = 'b'` (use `IN` instead) or `WHERE __key = 'a' OR port = 22`, the
   records are not addressed by key. The driver runs a scan or a secondary index query, and the server
@@ -719,6 +723,11 @@ many records were written. The cause is the `AerospikeException`. An UPDATE or D
 does not exist, or of a record that does not match the remaining WHERE conditions, returns `0` and
 does not throw.
 
+An UPDATE or DELETE that does not address records by `__key` scans the set and writes each record that the
+scan returns. If the scan itself fails, for example with a timeout, the statement stops and throws an
+`SQLException` with the result code of the scan failure. The records written before the failure stay changed,
+and the message states how many were written. So a failed scan UPDATE or DELETE can leave a partial change.
+
 ## Statement settings
 
 `executeLargeUpdate()` and `getLargeUpdateCount()` are supported on `Statement` and `PreparedStatement`.
@@ -758,11 +767,19 @@ stmt.setQueryTimeout(5); // seconds
 stmt.executeUpdate("DELETE FROM port_list WHERE port > 1024");
 ```
 
+This DELETE scans the set. If the scan times out, the records deleted before the timeout stay deleted, and
+the `SQLTimeoutException` message states how many were deleted.
+
 ## Transactions
 **Note:** Wrapping multiple commands in a transaction requires Aerospike Database version 8.0+. Requires the namespace to be configured up with [`strong-consistency true`](https://aerospike.com/docs/server/operations/configure/consistency).
 
 [JDBC transactions](https://docs.oracle.com/javase/tutorial/jdbc/basics/transactions.html) are started by setting auto-commit to false, which acts as an implicit `BEGIN`. Every subsequent command is part of the transaction until a
 commit or rollback are issued. A new transaction begins automatically after either is executed. Switching back to auto-commit will rollback an uncommitted transaction.
+
+All writes run in the transaction. Of the reads, `SELECT` and `SELECT COUNT(*)` that address records by `__key`
+(see [Filtering by `__key`](#filtering-by-__key)) run in the transaction, so they see its uncommitted writes.
+The records that they read are verified at commit: the commit fails if another client changed one of them.
+Scans and secondary index queries do not run in the transaction.
 
 In a data browser like DBeaver, the UI has buttons to control switching the auto-commit on and off, along with commit and rollback buttons.
 

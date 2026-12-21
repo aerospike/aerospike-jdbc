@@ -145,6 +145,45 @@ public class WriteResultsTest {
     }
 
     @Test
+    public void testScanFailureKeepsWrittenCount() {
+        AerospikeException timeout = new AerospikeException(ResultCode.TIMEOUT, "scan timed out");
+        WriteResults results = new WriteResults(QueryType.UPDATE, false);
+        results.recordSuccess();
+        results.recordSuccess();
+        results.recordFailure(new AerospikeException(ResultCode.KEY_NOT_FOUND_ERROR));
+        results.setScanFailure(timeout);
+        results.setScanFailure(new AerospikeException(ResultCode.SERVER_ERROR));
+
+        assertTrue(results.hasFailure());
+        assertEquals(results.getFirstFailedResultCode(), ResultCode.TIMEOUT);
+        WriteFailedException e = expectThrows(WriteFailedException.class, results::toUpdateCount);
+        assertEquals(e.getResultCode(), ResultCode.TIMEOUT);
+        assertEquals(e.getSqlState(), "HY000");
+        assertEquals(e.getWritten(), 2);
+        assertSame(e.getCause(), timeout);
+        assertEquals(e.getMessage(), "UPDATE failed: the scan failed after 3 records, 2 written; scan failure: "
+                + ResultCode.getResultString(ResultCode.TIMEOUT) + " (result code 9); cause: " + timeout.getMessage());
+    }
+
+    @Test
+    public void testScanFailureWithRecordFailures() {
+        AerospikeException timeout = new AerospikeException(ResultCode.TIMEOUT);
+        WriteResults results = new WriteResults(QueryType.DELETE, false);
+        results.recordSuccess();
+        results.recordFailure(ResultCode.RECORD_TOO_BIG, true, null);
+        results.setScanFailure(timeout);
+
+        WriteFailedException e = expectThrows(WriteFailedException.class, results::toUpdateCount);
+        assertEquals(e.getResultCode(), ResultCode.TIMEOUT);
+        assertEquals(e.getWritten(), 1);
+        assertSame(e.getCause(), timeout);
+        assertTrue(e.getMessage().startsWith("DELETE failed: the scan failed after 2 records, 1 of 2 records failed, "
+                + "1 written; scan failure: " + ResultCode.getResultString(ResultCode.TIMEOUT)
+                + " (result code 9); first record failure: " + ResultCode.getResultString(ResultCode.RECORD_TOO_BIG)
+                + " (result code 13); 1 record writes are in doubt and may have been applied"), e.getMessage());
+    }
+
+    @Test
     public void testBatchRecords() {
         WriteResults results = new WriteResults(QueryType.INSERT, false);
         results.recordBatchRecord(record(ResultCode.OK, false));

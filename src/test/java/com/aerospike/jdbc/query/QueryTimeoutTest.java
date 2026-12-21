@@ -1,6 +1,7 @@
 package com.aerospike.jdbc.query;
 
 import com.aerospike.client.AerospikeException;
+import com.aerospike.client.BatchRead;
 import com.aerospike.client.BatchRecord;
 import com.aerospike.client.Bin;
 import com.aerospike.client.IAerospikeClient;
@@ -745,13 +746,23 @@ public class QueryTimeoutTest {
             }
             if (StubClient.is(method, "get", BatchPolicy.class, List.class)) {
                 throwSync();
-                return true;
+                @SuppressWarnings("unchecked")
+                List<BatchRead> records = (List<BatchRead>) args[1];
+                for (BatchRead batchRead : records) {
+                    batchRead.setError(ResultCode.KEY_NOT_FOUND_ERROR, false);
+                }
+                return false;
             }
             if (StubClient.is(method, "get", EventLoop.class, BatchSequenceListener.class, BatchPolicy.class,
                     List.class)) {
                 if (batchReadFailure != null) {
                     ((BatchSequenceListener) args[1]).onFailure(batchReadFailure);
                     return null;
+                }
+                @SuppressWarnings("unchecked")
+                List<BatchRead> records = (List<BatchRead>) args[3];
+                for (BatchRead batchRead : records) {
+                    batchRead.setError(ResultCode.KEY_NOT_FOUND_ERROR, false);
                 }
                 ((BatchSequenceListener) args[1]).onSuccess();
                 return null;

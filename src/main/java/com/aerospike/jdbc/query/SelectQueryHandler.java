@@ -38,6 +38,7 @@ import java.util.stream.Collectors;
 
 import static com.aerospike.jdbc.util.AerospikeUtils.getRecordsNumber;
 import static com.aerospike.jdbc.util.AerospikeUtils.hasSetIndex;
+import static com.aerospike.jdbc.util.AerospikeUtils.isRecordNotFound;
 
 public class SelectQueryHandler extends BaseQueryHandler {
 
@@ -93,6 +94,9 @@ public class SelectQueryHandler extends BaseQueryHandler {
 
     /**
      * Counts the addressed records that exist and match the filter by reading their headers.
+     *
+     * @throws AerospikeException if the read of a key fails for a reason other than a missing or
+     *                            filtered-out record
      */
     private Pair<ResultSet, Integer> executeCountByPrimaryKey(AerospikeQuery query, KeyedTargets targets) {
         logger.info(() -> "SELECT count primary key");
@@ -108,8 +112,12 @@ public class SelectQueryHandler extends BaseQueryHandler {
 
         int count = 0;
         for (BatchRead batchRead : batchReadList) {
-            if (batchRead.resultCode == ResultCode.OK && batchRead.record != null) {
-                count++;
+            if (batchRead.resultCode == ResultCode.OK) {
+                if (batchRead.record != null) {
+                    count++;
+                }
+            } else if (!isRecordNotFound(batchRead.resultCode)) {
+                throw new AerospikeException(batchRead.resultCode);
             }
         }
         return countResult(query, count);
@@ -144,7 +152,8 @@ public class SelectQueryHandler extends BaseQueryHandler {
             batchReadList.add(new BatchRead(policy, buildKey(query, target.getKey()), true));
         }
 
-        RecordSetBatchSequenceListener listener = new RecordSetBatchSequenceListener(config.getDriverPolicy());
+        RecordSetBatchSequenceListener listener = new RecordSetBatchSequenceListener(config.getDriverPolicy(),
+                batchReadList);
         client.get(EventLoopProvider.getEventLoop(), listener, policyBuilder.buildBatchReadAsyncPolicy(query),
                 batchReadList);
 

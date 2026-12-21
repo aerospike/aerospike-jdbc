@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -167,6 +168,108 @@ public class KeyedQueryHandlerTest {
         assertTrue(reads.get(0).readAllBins);
         assertNull(reads.get(0).policy.filterExp);
         assertEquals(reads.get(1).policy.filterExp, filter("int1 = 1"));
+    }
+
+    @Test(timeOut = 10000)
+    public void testCountByPrimaryKeyThrowsOnKeyError() throws SqlParseException {
+        IAerospikeClient client = client((method, args) -> {
+            if (StubClient.is(method, "get", BatchPolicy.class, List.class)) {
+                @SuppressWarnings("unchecked")
+                List<BatchRead> records = (List<BatchRead>) args[1];
+                records.get(0).setRecord(new Record(null, 1, 0));
+                records.get(1).setError(ResultCode.PARTITION_UNAVAILABLE, false);
+                records.get(2).setError(ResultCode.KEY_NOT_FOUND_ERROR, false);
+                return false;
+            }
+            throw new UnsupportedOperationException(method.toString());
+        });
+        Statement statement = StubConnection.statement(client);
+
+        AerospikeException e = expectThrows(AerospikeException.class, () -> new SelectQueryHandler(client, statement,
+                new DriverPolicy(new Properties())).execute(parse("SELECT count(*) FROM jdbc WHERE __key IN ('a', 'b', 'c')")));
+        assertEquals(e.getResultCode(), ResultCode.PARTITION_UNAVAILABLE);
+    }
+
+    @Test(timeOut = 10000)
+    public void testSelectByPrimaryKeyThrowsOnKeyError() throws SqlParseException, SQLException {
+        // The client does not call onRecord() for a key that it cannot send, for example a key without a node.
+        for (boolean failedKeyReported : new boolean[]{true, false}) {
+            IAerospikeClient client = client((method, args) -> {
+                if (StubClient.is(method, "get", EventLoop.class, BatchSequenceListener.class, BatchPolicy.class,
+                        List.class)) {
+                    @SuppressWarnings("unchecked")
+                    List<BatchRead> records = (List<BatchRead>) args[3];
+                    BatchSequenceListener listener = (BatchSequenceListener) args[1];
+                    records.get(0).setRecord(new Record(Collections.singletonMap("int1", 1L), 1, 0));
+                    records.get(1).setError(ResultCode.FILTERED_OUT, false);
+                    records.get(2).setError(ResultCode.INVALID_NODE_ERROR, false);
+                    listener.onRecord(records.get(0));
+                    listener.onRecord(records.get(1));
+                    if (failedKeyReported) {
+                        listener.onRecord(records.get(2));
+                    }
+                    listener.onSuccess();
+                    return null;
+                }
+                throw new UnsupportedOperationException(method.toString());
+            });
+            Statement statement = StubConnection.statement(client);
+
+            ResultSet resultSet = new SelectQueryHandler(client, statement, new DriverPolicy(new Properties()))
+                    .execute(parse("SELECT * FROM jdbc WHERE __key IN ('a', 'b', 'c')")).getLeft();
+            AerospikeException e = expectThrows(AerospikeException.class, resultSet::next);
+            assertEquals(e.getResultCode(), ResultCode.INVALID_NODE_ERROR, "reported=" + failedKeyReported);
+        }
+    }
+
+    @Test(timeOut = 10000)
+    public void testScanUpdateAndDeleteScanFailureKeepsWrittenCount() throws SqlParseException {
+        for (String sql : new String[]{"UPDATE jdbc SET int2=1 WHERE int1 > 0", "DELETE FROM jdbc WHERE int1 > 0"}) {
+            AerospikeException timeout = new AerospikeException(ResultCode.TIMEOUT);
+            CountDownLatch writes = new CountDownLatch(2);
+            IAerospikeClient client = client((method, args) -> {
+                if (StubClient.is(method, "scanAll", EventLoop.class, RecordSequenceListener.class,
+                        ScanPolicy.class, String.class, String.class, String[].class)) {
+                    RecordSequenceListener listener = (RecordSequenceListener) args[1];
+                    // The scan fails after the driver wrote the first two records. The driver reads one
+                    // record ahead, so it writes "b" only after it has read "c", which is never written.
+                    Thread scan = new Thread(() -> {
+                        listener.onRecord(new Key("test", "jdbc", "a"), null);
+                        listener.onRecord(new Key("test", "jdbc", "b"), null);
+                        listener.onRecord(new Key("test", "jdbc", "c"), null);
+                        try {
+                            writes.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        listener.onFailure(timeout);
+                    });
+                    scan.setDaemon(true);
+                    scan.start();
+                    return null;
+                }
+                if (StubClient.is(method, "put", WritePolicy.class, Key.class, Bin[].class)) {
+                    writes.countDown();
+                    return null;
+                }
+                if (StubClient.is(method, "delete", WritePolicy.class, Key.class)) {
+                    writes.countDown();
+                    return true;
+                }
+                throw new UnsupportedOperationException(method.toString());
+            });
+            Statement statement = StubConnection.statement(client);
+            AerospikeQuery query = parse(sql);
+
+            BaseQueryHandler handler = sql.startsWith("UPDATE")
+                    ? new UpdateQueryHandler(client, statement)
+                    : new DeleteQueryHandler(client, statement);
+            WriteFailedException e = expectThrows(WriteFailedException.class, () -> handler.execute(query));
+            assertEquals(e.getResultCode(), ResultCode.TIMEOUT, sql);
+            assertEquals(e.getWritten(), 2, sql);
+            assertSame(e.getCause(), timeout, sql);
+            assertTrue(e.getMessage().contains("the scan failed after 2 records, 2 written"), e.getMessage());
+        }
     }
 
     @Test(timeOut = 10000)
