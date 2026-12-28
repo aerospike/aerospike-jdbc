@@ -8,6 +8,7 @@ import com.aerospike.client.policy.InfoPolicy;
 import com.aerospike.client.query.IndexType;
 import com.aerospike.jdbc.model.AerospikeClusterInfo;
 import com.aerospike.jdbc.model.AerospikeSecondaryIndex;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 
 import javax.annotation.Nullable;
@@ -45,9 +46,18 @@ public final class AerospikeUtils {
     }
 
     private static Map<String, String> getTableInfo(InfoPolicy infoPolicy, Node node, String ns, String set) {
-        String sets = Info.request(infoPolicy, node, "sets");
+        return parseTableInfo(Info.request(infoPolicy, node, "sets"), ns, set);
+    }
+
+    /**
+     * Finds the statistics of the given set in a "sets" info response. The server writes each entry as
+     * {@code ns=<ns>:set=<set>:<props>}, so the trailing colon keeps a set from matching another set whose name
+     * starts with it.
+     */
+    @VisibleForTesting
+    static Map<String, String> parseTableInfo(String sets, String ns, String set) {
         Optional<String> tableInfo = Splitter.on(";").trimResults().splitToList(sets).stream()
-                .filter(s -> s.startsWith("ns=" + ns + ":set=" + set))
+                .filter(s -> s.startsWith("ns=" + ns + ":set=" + set + ":"))
                 .findFirst();
 
         return tableInfo.map(value -> Pattern.compile("\\s*:\\s*")
@@ -70,7 +80,7 @@ public final class AerospikeUtils {
                 .map(n -> Objects.isNull(set)
                         ? getSchemaInfo(infoPolicy, n, ns)
                         : getTableInfo(infoPolicy, n, ns, set))
-                .map(m -> Integer.parseInt(m.get("objects")))
+                .map(m -> Objects.isNull(m) ? 0 : Integer.parseInt(m.get("objects")))
                 .reduce(0, Integer::sum);
 
         int replicationFactor = Integer.parseInt(getSchemaInfo(infoPolicy, client.getCluster().getRandomNode(), ns)
