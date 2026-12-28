@@ -76,7 +76,7 @@ runs:
         echo "files: ${{ steps.get-github-release-artifact-names.outputs.release-artifacts }}"
 
     - name: Publish release to github
-      uses: step-security/action-gh-release@44319d37c8b7966bf07f89f0cbf63408141446df # v3.0.3
+      uses: step-security/action-gh-release@0d477afe18289937f4ac480efd014aac0c3fadb8 # v3.0.5
       with:
         token: ${{ inputs.github-token }}
         tag_name: ${{ steps.get-artifact-version.outputs.artifact-version }}

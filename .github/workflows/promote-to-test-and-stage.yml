@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ vars.BUILD_CONTAINER_DISTRO_VERSION }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -30,7 +30,7 @@ jobs:
           fi
 
       - name: Setup JFrog CLI
-        uses: step-security/setup-jfrog-cli@f67dd6dcfe5fab8d1ebd695c456631275009a39d # v5.2.0
+        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
         env:
           JF_URL: ${{ vars.JFROG_PLATFORM_URL }}
           JF_PROJECT: ${{ vars.JFROG_PROJECT }}
@@ -39,7 +39,7 @@ jobs:
           oidc-audience: ${{ vars.OIDC_AUDIENCE }}
 
       - name: Promoting release bundle to TEST
-        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@308f37e0cd5c7a6386a99ea7afc379d5a4ea9256 # v5.1.0
+        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
         with:
           bundle-name: aerospike-jdbc
           version: ${{ inputs.version }}
@@ -47,7 +47,7 @@ jobs:
           jf-project: ${{ vars.JFROG_PROJECT }}
 
       - name: Promoting release bundle to STAGE
-        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@308f37e0cd5c7a6386a99ea7afc379d5a4ea9256 # v5.1.0
+        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
         with:
           bundle-name: aerospike-jdbc
           version: ${{ inputs.version }}

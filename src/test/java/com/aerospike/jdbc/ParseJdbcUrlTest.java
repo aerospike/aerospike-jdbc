@@ -19,7 +19,6 @@ import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
-import static org.testng.Assert.assertTrue;
 
 public class ParseJdbcUrlTest {
 
@@ -31,7 +30,7 @@ public class ParseJdbcUrlTest {
                 HOSTNAME, PORT, "test",
                 "timeout", 512,
                 "totalTimeout", 2000,
-                "useServicesAlternate", true,
+                "failIfNotConnected", false,
                 "authMode", "external_insecure",
                 "recordSetTimeoutMs", 5000,
                 "useBoolBin", false
@@ -42,7 +41,7 @@ public class ParseJdbcUrlTest {
 
         assertEquals(properties.getProperty("timeout"), "512");
         assertEquals(properties.getProperty("totalTimeout"), "2000");
-        assertEquals(properties.getProperty("useServicesAlternate"), "true");
+        assertEquals(properties.getProperty("failIfNotConnected"), "false");
         assertEquals(properties.getProperty("authMode"), "external_insecure");
         assertEquals(properties.getProperty("recordSetTimeoutMs"), "5000");
         assertEquals(properties.getProperty("useBoolBin"), "false");
@@ -53,7 +52,7 @@ public class ParseJdbcUrlTest {
         assertEquals(client.getScanPolicyDefault().recordsPerSecond, 0);
         assertTotalTimeoutAll(client, 2000);
         assertSendKeyAll(client, false);
-        assertTrue(config.getClientPolicy().useServicesAlternate);
+        assertFalse(config.getClientPolicy().failIfNotConnected);
         assertEquals(config.getClientPolicy().authMode, AuthMode.EXTERNAL_INSECURE);
         assertEquals(config.getDriverPolicy().getRecordSetTimeoutMs(), 5000);
         assertFalse(Value.UseBoolBin);
