@@ -24,6 +24,7 @@ import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
@@ -73,6 +74,7 @@ public class RecordMetadataTest {
      */
     public int setUpAndGetGen() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         Statement statement = null;
         int count;
         String insertQuery = testRecord.toInsertQuery();

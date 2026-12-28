@@ -29,7 +29,7 @@ public class IndexCreateHandler extends BaseQueryHandler {
                     format("Multi-column index is not supported, got: %s", query.getColumns()));
         } else {
             client.createIndex(
-                    null,
+                    policyBuilder.buildIndexPolicy(query),
                     query.getCatalog(),
                     query.getTable(),
                     query.getIndex(),
@@ -37,7 +37,7 @@ public class IndexCreateHandler extends BaseQueryHandler {
                     getIndexType(query));
         }
         databaseMetadata.resetCatalogIndexes();
-        return new Pair<>(emptyRecordSet(query), 1);
+        return new Pair<>(emptyRecordSet(query), 0);
     }
 
     private IndexType getIndexType(AerospikeQuery query) {

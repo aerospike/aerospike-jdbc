@@ -461,7 +461,8 @@ public class AerospikeConnection implements Connection, SimpleWrapper {
                 client.getWritePolicyDefault(),
                 client.getScanPolicyDefault(),
                 client.getQueryPolicyDefault(),
-                client.getBatchPolicyDefault()
+                client.getBatchPolicyDefault(),
+                client.getBatchParentPolicyWriteDefault()
         }).forEach(p -> {
             p.totalTimeout = milliseconds;
             p.connectTimeout = milliseconds;

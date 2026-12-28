@@ -52,22 +52,26 @@ public class ExplainQueryHandler extends SelectQueryHandler {
         logger.info("EXPLAIN statement");
 
         final List<List<?>> explainResult = new ArrayList<>();
-        Optional<AerospikeSecondaryIndex> indexOptional = secondaryIndex(query);
-        if (indexOptional.isPresent()) {
-            AerospikeSecondaryIndex idx = indexOptional.get();
-            explainResult.add(asList("si_query", idx.getSet(), "bin_index", idx.getIndexName(),
-                    idx.getBinName(), 0, idx.getBinValuesRatio()));
-        } else if (!query.getPrimaryKeys().isEmpty()) {
+        Optional<KeyedTargets> targets = KeyedTargets.of(query);
+        if (targets.isPresent()) {
+            // Records addressed by key are read by key, as in SELECT, even if a secondary index applies.
             explainResult.add(asList("key_query", query.getTable(), "primary_index", null, null,
-                    query.getPrimaryKeys().size(), 1));
-        } else if (query.isCount() && Objects.isNull(query.getPredicate())) {
-            explainResult.add(asList("info_query", query.getTable(), null, null, null, 0, 0));
-        } else if (hasSetIndex(client, query.getCatalog(), query.getTable())) {
-            explainResult.add(asList("set_query", query.getTable(), "set_index", null, null,
-                    getRecordsNumber(client, query.getCatalog(), query.getTable()), 1));
+                    targets.get().size(), 1));
         } else {
-            explainResult.add(asList("pi_query", query.getTable(), "primary_index", null, null,
-                    getRecordsNumber(client, query.getCatalog(), null), 1));
+            Optional<AerospikeSecondaryIndex> indexOptional = secondaryIndex(query);
+            if (indexOptional.isPresent()) {
+                AerospikeSecondaryIndex idx = indexOptional.get();
+                explainResult.add(asList("si_query", idx.getSet(), "bin_index", idx.getIndexName(),
+                        idx.getBinName(), 0, idx.getBinValuesRatio()));
+            } else if (query.isCount() && Objects.isNull(query.getPredicate())) {
+                explainResult.add(asList("info_query", query.getTable(), null, null, null, 0, 0));
+            } else if (hasSetIndex(client, query.getCatalog(), query.getTable())) {
+                explainResult.add(asList("set_query", query.getTable(), "set_index", null, null,
+                        getRecordsNumber(client, query.getCatalog(), query.getTable()), 1));
+            } else {
+                explainResult.add(asList("pi_query", query.getTable(), "primary_index", null, null,
+                        getRecordsNumber(client, query.getCatalog(), null), 1));
+            }
         }
 
         ResultSet resultSet = new ListRecordSet(null, EXPLAIN_CATALOG, EXPLAIN_TABLE,

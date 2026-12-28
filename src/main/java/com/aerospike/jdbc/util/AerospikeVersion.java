@@ -1,8 +1,12 @@
 package com.aerospike.jdbc.util;
 
+import com.aerospike.client.AerospikeException;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Info;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -16,9 +20,11 @@ public class AerospikeVersion {
     private static final String S_INDEX_SUPPORT_VERSION = "6.0.0.0";
     private static final String BATCH_OPS_SUPPORT_VERSION = "6.0.0.0";
     private static final String S_INDEX_CARDINALITY_SUPPORT_VERSION = "6.1.0.0";
-    private static final Pattern versionPattern = Pattern.compile("^(\\d.){1,3}\\d(?=.*|$)");
+    private static final String TRANSACTION_SUPPORT_VERSION = "8.0.0.0";
+    private static final Pattern versionPattern = Pattern.compile("^\\d+(\\.\\d+){0,3}");
 
     private final IAerospikeClient client;
+    private final Map<String, Boolean> transactionSupported = new ConcurrentHashMap<>();
     private volatile Boolean sIndexSupported;
     private volatile Boolean batchOpsSupported;
     private volatile Boolean sIndexCardinalitySupported;
@@ -67,6 +73,53 @@ public class AerospikeVersion {
             }
         }
         return sIndexCardinalitySupported;
+    }
+
+    /**
+     * Whether the namespace can run transactions: the server is 8.0 or later and the namespace is in strong
+     * consistency mode. Community Edition cannot enable strong consistency. The result is cached per namespace.
+     * If the info calls fail, the result is {@code true} and is not cached.
+     */
+    public boolean isTransactionSupported(String namespace) {
+        Boolean cached = transactionSupported.get(namespace);
+        if (cached != null) {
+            return cached;
+        }
+        String serverVersion;
+        boolean supported;
+        try {
+            serverVersion = clearQualifier(getAerospikeServerVersion());
+            supported = compareVersions(serverVersion, TRANSACTION_SUPPORT_VERSION) >= 0
+                    && hasStrongConsistency(getNamespaceInfo(namespace));
+        } catch (AerospikeException e) {
+            logger.log(Level.WARNING, "Failed to check transaction support for namespace " + namespace, e);
+            return true;
+        }
+        transactionSupported.put(namespace, supported);
+        logger.info(() -> format("Transactions supported: %b, for namespace: %s, version: %s",
+                supported, namespace, serverVersion));
+        return supported;
+    }
+
+    /**
+     * Returns the response of the {@code namespace/<namespace>} info command.
+     */
+    protected String getNamespaceInfo(String namespace) {
+        return Info.request(client.getInfoPolicyDefault(), client.getCluster().getRandomNode(),
+                "namespace/" + namespace);
+    }
+
+    static boolean hasStrongConsistency(String namespaceInfo) {
+        if (namespaceInfo == null) {
+            return false;
+        }
+        for (String part : namespaceInfo.split(";")) {
+            String[] kv = part.split("=", 2);
+            if (kv.length == 2 && "strong-consistency".equals(kv[0].trim())) {
+                return "true".equalsIgnoreCase(kv[1].trim());
+            }
+        }
+        return false;
     }
 
     public String getAerospikeServerVersion() {

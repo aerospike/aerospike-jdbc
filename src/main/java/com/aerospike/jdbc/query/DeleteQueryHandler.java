@@ -12,10 +12,12 @@ import com.aerospike.jdbc.async.FutureDeleteListener;
 import com.aerospike.jdbc.async.RecordSetRecordSequenceListener;
 import com.aerospike.jdbc.model.AerospikeQuery;
 import com.aerospike.jdbc.model.Pair;
+import com.aerospike.jdbc.model.QueryType;
+import com.aerospike.jdbc.util.WriteResults;
 
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.Collection;
+import java.util.Optional;
 import java.util.logging.Logger;
 
 public class DeleteQueryHandler extends BaseQueryHandler {
@@ -28,13 +30,19 @@ public class DeleteQueryHandler extends BaseQueryHandler {
 
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
-        Collection<Object> keyObjects = query.getPrimaryKeys();
-        final WritePolicy writePolicy = policyBuilder.buildWritePolicy(query);
-        if (!keyObjects.isEmpty()) {
+        Optional<KeyedTargets> keyedTargets = KeyedTargets.of(query);
+        if (keyedTargets.isPresent()) {
+            KeyedTargets targets = keyedTargets.get();
+            if (targets.isEmpty()) {
+                logger.info("DELETE primary key: no matching keys");
+                return new Pair<>(emptyRecordSet(query), 0);
+            }
             logger.info("DELETE primary key");
-            FutureDeleteListener listener = new FutureDeleteListener(keyObjects.size());
-            for (Object keyObject : keyObjects) {
-                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(keyObject));
+            FutureDeleteListener listener = new FutureDeleteListener(targets.size(), newWriteResults(QueryType.DELETE));
+            for (KeyedTargets.Target target : targets.targets()) {
+                WritePolicy writePolicy = targets.policy(target.getFilter(),
+                        filter -> policyBuilder.buildDeleteByKeyPolicy(query, filter));
+                Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(target.getKey()));
                 try {
                     client.delete(EventLoopProvider.getEventLoop(), listener, writePolicy, key);
                 } catch (AerospikeException e) {
@@ -53,21 +61,26 @@ public class DeleteQueryHandler extends BaseQueryHandler {
                     query.getSetName());
 
             final WritePolicy deletePolicy = policyBuilder.buildDeleteWritePolicy(query);
-            int count = 0;
-            AerospikeException firstFailure = null;
-            for (KeyRecord r : listener.getRecordSet()) {
-                try {
-                    if (client.delete(deletePolicy, r.key))
-                        count++;
-                } catch (AerospikeException e) {
-                    firstFailure = onScanWriteFailure(e, firstFailure);
+            WriteResults results = newWriteResults(QueryType.DELETE);
+            try {
+                for (KeyRecord r : listener.getRecordSet()) {
+                    try {
+                        if (client.delete(deletePolicy, r.key)) {
+                            results.recordSuccess();
+                        } else {
+                            results.recordNotAffected();
+                        }
+                    } catch (AerospikeException e) {
+                        logAerospikeException(e);
+                        results.recordFailure(e);
+                    }
                 }
-            }
-            if (firstFailure != null) {
-                throw firstFailure;
+            } catch (AerospikeException e) {
+                logAerospikeException(e);
+                results.setScanFailure(e);
             }
 
-            return new Pair<>(emptyRecordSet(query), count);
+            return new Pair<>(emptyRecordSet(query), results.toUpdateCount());
         }
     }
 }

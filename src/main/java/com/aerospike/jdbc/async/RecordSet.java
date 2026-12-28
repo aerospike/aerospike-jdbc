@@ -27,6 +27,7 @@ public final class RecordSet
     private KeyRecord keyRecord;
     private volatile boolean valid = true;
     private volatile boolean interrupted;
+    private volatile AerospikeException failure;
 
     public RecordSet(int capacity, int timeoutMs) {
         this.queue = new ArrayBlockingQueue<>(capacity);
@@ -44,7 +45,8 @@ public final class RecordSet
             }
             if (keyRecord == FAILURE) {
                 logger.info(() -> String.format("timeoutMs: %d", timeoutMs));
-                throw new AerospikeException("Aerospike asynchronous command failure");
+                AerospikeException cause = failure;
+                throw cause != null ? cause : new AerospikeException("Aerospike asynchronous command failure");
             }
             if (keyRecord == END) {
                 valid = false;
@@ -108,6 +110,17 @@ public final class RecordSet
     public void abort() {
         queue.clear();
         put(FAILURE);
+    }
+
+    /**
+     * Aborts the record set and keeps the failure of the command. {@link #next()} throws this exception, so the
+     * caller sees the original result code, for example TIMEOUT. The first failure is kept.
+     */
+    public void abort(AerospikeException exception) {
+        if (failure == null) {
+            failure = exception;
+        }
+        abort();
     }
 
     private static class RecordSetIterator

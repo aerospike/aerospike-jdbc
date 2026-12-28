@@ -25,6 +25,7 @@ import com.aerospike.jdbc.sql.AerospikeRecordResultSet;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -37,6 +38,7 @@ import java.util.stream.Collectors;
 
 import static com.aerospike.jdbc.util.AerospikeUtils.getRecordsNumber;
 import static com.aerospike.jdbc.util.AerospikeUtils.hasSetIndex;
+import static com.aerospike.jdbc.util.AerospikeUtils.isRecordNotFound;
 
 public class SelectQueryHandler extends BaseQueryHandler {
 
@@ -53,26 +55,44 @@ public class SelectQueryHandler extends BaseQueryHandler {
     @Override
     public Pair<ResultSet, Integer> execute(AerospikeQuery query) {
         columns = databaseMetadata.getSchemaBuilder().getSchema(query.getCatalogTable());
-        Collection<Object> keyObjects = query.getPrimaryKeys();
-        Optional<AerospikeSecondaryIndex> sIndex = secondaryIndex(query);
-        Pair<ResultSet, Integer> result;
-        if (query.isCount()) {
-            result = executeCountQuery(query);
-        } else if (!keyObjects.isEmpty()) {
-            result = executeSelectByPrimaryKey(query, keyObjects);
-        } else {
-            if (query.getLimit() == null && driverPolicy.getQueryLimit() > 0) {
-                query.setLimit(driverPolicy.getQueryLimit());
-            }
-            result = sIndex.map(secondaryIndex -> executeQuery(query, secondaryIndex))
-                    .orElseGet(() -> executeScan(query));
+        Optional<KeyedTargets> targets = KeyedTargets.of(query);
+        if (targets.isPresent()) {
+            leaveUnsupportedTransaction(query);
         }
-        return result;
+        if (query.isCount()) {
+            return targets.isPresent()
+                    ? executeCountByPrimaryKey(query, targets.get())
+                    : executeCountQuery(query);
+        }
+        if (targets.isPresent()) {
+            if (targets.get().isEmpty()) {
+                logger.info(() -> "SELECT primary key: no matching keys");
+                return queryResult(closedRecordSet(), query);
+            }
+            return executeSelectByPrimaryKey(query, targets.get());
+        }
+        if (query.getLimit() == null && driverPolicy.getQueryLimit() > 0) {
+            query.setLimit(driverPolicy.getQueryLimit());
+        }
+        return secondaryIndex(query).map(secondaryIndex -> executeQuery(query, secondaryIndex))
+                .orElseGet(() -> executeScan(query));
+    }
+
+    /**
+     * Removes the transaction from a read by key if the namespace cannot run transactions (a server before 8.0,
+     * or a namespace without strong consistency). The server rejects such a read in a transaction, so with
+     * auto-commit off it is read outside the transaction.
+     */
+    private void leaveUnsupportedTransaction(AerospikeQuery query) {
+        if (query.getTxn() != null && !aerospikeVersion.isTransactionSupported(query.getCatalog())) {
+            logger.fine(() -> "Namespace " + query.getCatalog() + " cannot run transactions: read by key "
+                    + "outside the transaction");
+            query.setTxn(null);
+        }
     }
 
     private Pair<ResultSet, Integer> executeCountQuery(AerospikeQuery query) {
         logger.info(() -> "SELECT count");
-        String countLabel = query.getColumns().get(0);
         int recordNumber;
         if (Objects.isNull(query.getPredicate())) {
             recordNumber = getRecordsNumber(client, query.getCatalog(), query.getTable());
@@ -85,6 +105,42 @@ public class SelectQueryHandler extends BaseQueryHandler {
             recordSet.forEach(r -> count.incrementAndGet());
             recordNumber = count.get();
         }
+        return countResult(query, recordNumber);
+    }
+
+    /**
+     * Counts the addressed records that exist and match the filter by reading their headers.
+     *
+     * @throws AerospikeException if the read of a key fails for a reason other than a missing or
+     *                            filtered-out record
+     */
+    private Pair<ResultSet, Integer> executeCountByPrimaryKey(AerospikeQuery query, KeyedTargets targets) {
+        logger.info(() -> "SELECT count primary key");
+        if (targets.isEmpty()) {
+            return countResult(query, 0);
+        }
+        List<BatchRead> batchReadList = new ArrayList<>(targets.size());
+        for (KeyedTargets.Target target : targets.targets()) {
+            BatchReadPolicy policy = targets.policy(target.getFilter(), policyBuilder::buildBatchReadPolicy);
+            batchReadList.add(new BatchRead(policy, buildKey(query, target.getKey()), false));
+        }
+        client.get(policyBuilder.buildBatchPolicyDefault(query), batchReadList);
+
+        int count = 0;
+        for (BatchRead batchRead : batchReadList) {
+            if (batchRead.resultCode == ResultCode.OK) {
+                if (batchRead.record != null) {
+                    count++;
+                }
+            } else if (!isRecordNotFound(batchRead.resultCode)) {
+                throw new AerospikeException(batchRead.resultCode);
+            }
+        }
+        return countResult(query, count);
+    }
+
+    private Pair<ResultSet, Integer> countResult(AerospikeQuery query, int recordNumber) {
+        String countLabel = query.getColumns().get(0);
         com.aerospike.client.Record aeroRecord = new com.aerospike.client.Record(Collections.singletonMap(
                 countLabel, recordNumber), 1, 0);
 
@@ -98,20 +154,30 @@ public class SelectQueryHandler extends BaseQueryHandler {
         return queryResult(recordSet, query);
     }
 
-    private Pair<ResultSet, Integer> executeSelectByPrimaryKey(AerospikeQuery query, Collection<Object> keyObjects) {
-        logger.info(() -> "SELECT primary key");
-        final BatchReadPolicy policy = policyBuilder.buildBatchReadPolicy(query);
-        List<BatchRead> batchReadList = keyObjects.stream()
-                .map(k -> {
-                    Key key = new Key(query.getCatalog(), query.getSetName(), Value.get(k));
-                    return new BatchRead(policy, key, true);
-                })
-                .collect(Collectors.toList());
+    private RecordSet closedRecordSet() {
+        RecordSet recordSet = new RecordSet(2, config.getDriverPolicy().getRecordSetTimeoutMs());
+        recordSet.close();
+        return recordSet;
+    }
 
-        RecordSetBatchSequenceListener listener = new RecordSetBatchSequenceListener(config.getDriverPolicy());
-        client.get(EventLoopProvider.getEventLoop(), listener, null, batchReadList);
+    private Pair<ResultSet, Integer> executeSelectByPrimaryKey(AerospikeQuery query, KeyedTargets targets) {
+        logger.info(() -> "SELECT primary key");
+        List<BatchRead> batchReadList = new ArrayList<>(targets.size());
+        for (KeyedTargets.Target target : targets.targets()) {
+            BatchReadPolicy policy = targets.policy(target.getFilter(), policyBuilder::buildBatchReadPolicy);
+            batchReadList.add(new BatchRead(policy, buildKey(query, target.getKey()), true));
+        }
+
+        RecordSetBatchSequenceListener listener = new RecordSetBatchSequenceListener(config.getDriverPolicy(),
+                batchReadList);
+        client.get(EventLoopProvider.getEventLoop(), listener, policyBuilder.buildBatchReadAsyncPolicy(query),
+                batchReadList);
 
         return queryResult(listener.getRecordSet(), query);
+    }
+
+    private static Key buildKey(AerospikeQuery query, Object primaryKey) {
+        return new Key(query.getCatalog(), query.getSetName(), Value.get(primaryKey));
     }
 
     private Pair<ResultSet, Integer> executeScan(AerospikeQuery query) {

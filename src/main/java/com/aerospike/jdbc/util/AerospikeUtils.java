@@ -2,6 +2,7 @@ package com.aerospike.jdbc.util;
 
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.Info;
+import com.aerospike.client.ResultCode;
 import com.aerospike.client.cluster.Node;
 import com.aerospike.client.policy.InfoPolicy;
 import com.aerospike.client.query.IndexType;
@@ -33,6 +34,14 @@ public final class AerospikeUtils {
     private static final String NOT_AVAILABLE = "NA";
 
     private AerospikeUtils() {
+    }
+
+    /**
+     * Whether a record result code means that the record does not exist or does not match the filter,
+     * rather than a failure.
+     */
+    public static boolean isRecordNotFound(int resultCode) {
+        return resultCode == ResultCode.KEY_NOT_FOUND_ERROR || resultCode == ResultCode.FILTERED_OUT;
     }
 
     private static Map<String, String> getTableInfo(InfoPolicy infoPolicy, Node node, String ns, String set) {

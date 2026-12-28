@@ -71,6 +71,7 @@ Packages documentation can be found [here](https://javadoc.io/doc/com.aerospike/
 * CREATE INDEX and DROP INDEX
 * Prepared Statements
 * Batch updates (`addBatch()`/`executeBatch()`)
+* `Statement.setQueryTimeout()` and `executeLargeUpdate()`
 * Transactions
 
 See [examples](docs/examples.md) of SQL.

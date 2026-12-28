@@ -5,14 +5,18 @@ import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Objects;
 
 import static com.aerospike.jdbc.util.Asserts.expectThrowsCause;
+import static com.aerospike.jdbc.util.Constants.PRIMARY_KEY_COLUMN_NAME;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
+import static com.aerospike.jdbc.util.TestUtil.openConnection;
 import static com.aerospike.jdbc.util.TestUtil.sleep;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
@@ -31,6 +35,7 @@ public class IndexQueriesTest extends JdbcBaseTest {
     @BeforeClass
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         Statement statement = null;
         int count;
         String query = testRecord.toInsertQuery();
@@ -56,7 +61,7 @@ public class IndexQueriesTest extends JdbcBaseTest {
         } finally {
             closeQuietly(statement);
         }
-        assertEquals(statement.getUpdateCount(), 1);
+        assertEquals(statement.getUpdateCount(), 0);
     }
 
     @Test
@@ -70,7 +75,7 @@ public class IndexQueriesTest extends JdbcBaseTest {
         } finally {
             closeQuietly(statement);
         }
-        assertEquals(count, 1);
+        assertEquals(count, 0);
     }
 
     @Test
@@ -108,7 +113,66 @@ public class IndexQueriesTest extends JdbcBaseTest {
         } finally {
             closeQuietly(statement);
         }
-        assertEquals(count, 1);
+        assertEquals(count, 0);
+    }
+
+    @Test
+    public void testDdlExecuteReportsZero() throws SQLException {
+        String index = "ddl_exec_idx";
+        try (Statement statement = connection.createStatement()) {
+            // Remove an index that a stopped run can leave on the bin.
+            dropIndexQuietly(statement, index);
+            try {
+                assertFalse(statement.execute(format("CREATE INDEX %s ON %s (int2)", index, TABLE_NAME)));
+                assertEquals(statement.getUpdateCount(), 0);
+                assertEquals(statement.getLargeUpdateCount(), 0L);
+
+                assertFalse(statement.execute(format("DROP INDEX %s ON %s", index, TABLE_NAME)));
+                assertEquals(statement.getUpdateCount(), 0);
+                assertEquals(statement.getLargeUpdateCount(), 0L);
+            } finally {
+                dropIndexQuietly(statement, index);
+            }
+
+            assertFalse(statement.execute("TRUNCATE TABLE ddl_unused_set"));
+            assertEquals(statement.getUpdateCount(), 0);
+            assertEquals(statement.getLargeUpdateCount(), 0L);
+        }
+    }
+
+    @Test
+    public void testDdlWithQueryTimeout() throws SQLException {
+        String index = "ddl_timeout_idx";
+        // The bin is new, so the DDL runs on a new connection that has no cached schema of the set.
+        deleteKeys(connection, "ddl_timeout_rec");
+        try (Statement insert = connection.createStatement()) {
+            assertEquals(insert.executeUpdate(format(
+                    "INSERT INTO %s (%s, ddl_timeout_bin) VALUES ('ddl_timeout_rec', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME)), 1);
+        }
+        try (Connection ddlConnection = openConnection("");
+             Statement statement = ddlConnection.createStatement()) {
+            // Remove an index that a stopped run can leave on the bin.
+            dropIndexQuietly(statement, index);
+            statement.setQueryTimeout(10);
+            try {
+                assertEquals(statement.executeUpdate(format("CREATE INDEX %s ON %s (ddl_timeout_bin)", index,
+                        TABLE_NAME)), 0);
+                assertEquals(statement.executeUpdate(format("DROP INDEX %s ON %s", index, TABLE_NAME)), 0);
+            } finally {
+                dropIndexQuietly(statement, index);
+                deleteKeys(connection, "ddl_timeout_rec");
+            }
+            assertEquals(statement.executeUpdate("TRUNCATE TABLE ddl_unused_set"), 0);
+        }
+    }
+
+    private static void dropIndexQuietly(Statement statement, String index) {
+        try {
+            statement.executeUpdate(format("DROP INDEX %s ON %s", index, TABLE_NAME));
+        } catch (SQLException ignore) {
+            // The index does not exist: the test dropped it.
+        }
     }
 
     @Test
@@ -138,6 +202,40 @@ public class IndexQueriesTest extends JdbcBaseTest {
         } finally {
             closeQuietly(statement);
             closeQuietly(resultSet);
+        }
+    }
+
+    @Test
+    public void testExplainKeyQueryWithSecondaryIndex() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            // Remove an index that a stopped run can leave on the bin.
+            dropIndexQuietly(statement, "int1_explain_idx");
+            assertEquals(statement.executeUpdate(format("CREATE INDEX int1_explain_idx ON %s (int1)", TABLE_NAME)), 0);
+            try {
+                String indexed = format("int1=%d", testRecord.getInt1());
+                assertEquals(explainCommandType(statement, indexed), "si_query");
+                // SELECT reads records addressed by key by key, and EXPLAIN must report the same.
+                String keyed = format("__key='%s' AND %s", testRecord.getPrimaryKey(), indexed);
+                assertEquals(explainCommandType(statement, keyed), "key_query");
+                try (ResultSet resultSet = statement.executeQuery(format("SELECT int1 FROM %s WHERE %s",
+                        TABLE_NAME, keyed))) {
+                    assertTrue(resultSet.next());
+                    assertEquals(resultSet.getInt("int1"), testRecord.getInt1());
+                    assertFalse(resultSet.next());
+                }
+            } finally {
+                statement.executeUpdate(format("DROP INDEX int1_explain_idx ON %s", TABLE_NAME));
+            }
+        }
+    }
+
+    private static String explainCommandType(Statement statement, String where) throws SQLException {
+        try (ResultSet resultSet = statement.executeQuery(format("EXPLAIN SELECT * FROM %s WHERE %s",
+                TABLE_NAME, where))) {
+            assertTrue(resultSet.next());
+            String commandType = resultSet.getString("COMMAND_TYPE");
+            assertFalse(resultSet.next());
+            return commandType;
         }
     }
 }

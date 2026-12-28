@@ -1,5 +1,7 @@
 package com.aerospike.jdbc;
 
+import com.aerospike.client.AerospikeException;
+import com.aerospike.client.ResultCode;
 import com.aerospike.jdbc.util.TestRecord;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.AfterMethod;
@@ -24,12 +26,15 @@ import static com.aerospike.jdbc.util.TestConfig.NAMESPACE;
 import static com.aerospike.jdbc.util.TestConfig.PORT;
 import static com.aerospike.jdbc.util.TestConfig.TABLE_NAME;
 import static com.aerospike.jdbc.util.TestUtil.closeQuietly;
+import static com.aerospike.jdbc.util.TestUtil.deleteKeys;
 import static com.aerospike.jdbc.util.TestUtil.durableDeleteUrlSuffixIfStrongConsistency;
 import static java.lang.String.format;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class PreparedQueriesTest {
 
@@ -67,6 +72,7 @@ public class PreparedQueriesTest {
     @BeforeMethod
     public void setUp() throws SQLException {
         Objects.requireNonNull(connection, "connection is null");
+        deleteKeys(connection, testRecord.getPrimaryKey());
         PreparedStatement statement = null;
         int count;
         String query = testRecord.toPreparedInsertQuery();
@@ -92,6 +98,100 @@ public class PreparedQueriesTest {
             assertTrue(deleted > 0);
         } finally {
             closeQuietly(statement);
+        }
+    }
+
+    @Test
+    public void testPreparedInsertDuplicateKeyThrows() throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int2) VALUES (?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, testRecord.getPrimaryKey());
+            statement.setInt(2, 77);
+            SQLException e = expectThrows(SQLException.class, statement::executeUpdate);
+            assertEquals(e.getSQLState(), "23000");
+            assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+            assertTrue(e.getMessage().contains("0 written"), e.getMessage());
+            assertTrue(e.getCause() instanceof AerospikeException, String.valueOf(e.getCause()));
+        }
+        try (PreparedStatement statement = connection.prepareStatement(format(
+                "SELECT int2 FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, testRecord.getPrimaryKey());
+            try (ResultSet resultSet = statement.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt("int2"), testRecord.getInt2());
+            }
+        }
+    }
+
+    @Test
+    public void testExecuteLargeUpdate() throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int2) VALUES (?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            insert.setString(1, "lu1");
+            insert.setInt(2, 1);
+            assertEquals(insert.executeLargeUpdate(), 1L);
+            assertEquals(insert.getLargeUpdateCount(), 1L);
+
+            insert.setString(1, testRecord.getPrimaryKey());
+            SQLException e = expectThrows(SQLException.class, insert::executeLargeUpdate);
+            assertEquals(e.getSQLState(), "23000");
+            assertEquals(e.getErrorCode(), ResultCode.KEY_EXISTS_ERROR);
+        }
+        try (PreparedStatement update = connection.prepareStatement(format(
+                "UPDATE %s SET int2=? WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            update.setInt(1, 5);
+            update.setString(2, "lu1");
+            assertEquals(update.executeLargeUpdate(), 1L);
+        }
+        try (PreparedStatement delete = connection.prepareStatement(format(
+                "DELETE FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            delete.setString(1, "lu1");
+            assertEquals(delete.executeLargeUpdate(), 1L);
+        }
+    }
+
+    @Test
+    public void testQueryTimeoutSmoke() throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement(format(
+                "INSERT INTO %s (%s, int1, int2) VALUES (?, ?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            insert.setQueryTimeout(10);
+            assertEquals(insert.getQueryTimeout(), 10);
+            insert.setString(1, "qt1");
+            insert.setInt(2, 5);
+            insert.setInt(3, 1);
+            assertEquals(insert.executeUpdate(), 1);
+
+            insert.setString(1, "qt2");
+            insert.addBatch();
+            insert.setString(1, "qt3");
+            insert.addBatch();
+            assertEquals(insert.executeBatch(), new int[]{1, 1});
+        }
+        try (PreparedStatement select = connection.prepareStatement(format(
+                "SELECT int2 FROM %s WHERE %s=?", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            select.setQueryTimeout(10);
+            select.setString(1, "qt1");
+            try (ResultSet resultSet = select.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt("int2"), 1);
+            }
+        }
+        try (PreparedStatement scan = connection.prepareStatement(format(
+                "SELECT count(*) FROM %s WHERE int1 = ?", TABLE_NAME))) {
+            scan.setQueryTimeout(10);
+            scan.setInt(1, 5);
+            try (ResultSet resultSet = scan.executeQuery()) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getInt(1), 3);
+            }
+        }
+        try (PreparedStatement delete = connection.prepareStatement(format(
+                "DELETE FROM %s WHERE %s IN (?, ?, ?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            delete.setQueryTimeout(10);
+            delete.setString(1, "qt1");
+            delete.setString(2, "qt2");
+            delete.setString(3, "qt3");
+            assertEquals(delete.executeUpdate(), 3);
         }
     }
 
@@ -183,6 +283,25 @@ public class PreparedQueriesTest {
             closeQuietly(statement);
         }
         assertEquals(count, 0);
+    }
+
+    @Test
+    public void testDeleteBySinglePrimaryKeyInParameter() throws SQLException {
+        String key = "single_in_prepared";
+        try (Statement statement = connection.createStatement()) {
+            assertEquals(statement.executeUpdate(format("INSERT INTO %s (%s, int1) VALUES ('%s', 1)",
+                    TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key)), 1);
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                format("DELETE FROM %s WHERE %s IN (?)", TABLE_NAME, PRIMARY_KEY_COLUMN_NAME))) {
+            statement.setString(1, key);
+            assertEquals(statement.executeUpdate(), 1);
+        }
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(format("SELECT * FROM %s WHERE %s='%s'",
+                     TABLE_NAME, PRIMARY_KEY_COLUMN_NAME, key))) {
+            assertFalse(resultSet.next());
+        }
     }
 
     @Test
