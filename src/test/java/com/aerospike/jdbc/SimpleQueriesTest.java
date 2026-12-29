@@ -546,6 +546,33 @@ public class SimpleQueriesTest {
         }
     }
 
+    /**
+     * The set statistics come from the server in the order the sets were created, so a set whose name starts with
+     * the name of another set must not be mistaken for it.
+     */
+    @Test
+    public void testSelectCountDoesNotMixSetsWithCommonPrefix() throws SQLException {
+        String longer = "count_prefix_longer";
+        String shorter = "count_prefix";
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate(format("INSERT INTO %s (__key, int1) VALUES ('a', 1), ('b', 2)", longer));
+            statement.executeUpdate(format("INSERT INTO %s (__key, int1) VALUES ('c', 3)", shorter));
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT count(*) FROM %s", shorter))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getLong(1), 1L);
+            }
+            try (ResultSet resultSet = statement.executeQuery(format("SELECT count(*) FROM %s", longer))) {
+                assertTrue(resultSet.next());
+                assertEquals(resultSet.getLong(1), 2L);
+            }
+        } finally {
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate(format("DELETE FROM %s", longer));
+                statement.executeUpdate(format("DELETE FROM %s", shorter));
+            }
+        }
+    }
+
     @Test
     public void testSelectEqualsQuery() throws SQLException {
         Statement statement = null;

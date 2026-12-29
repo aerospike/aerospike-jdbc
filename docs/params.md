@@ -22,7 +22,7 @@ The optional configuration parameters include the following
 | tendInterval         | 1000    | Interval in milliseconds between cluster tends                                                                | `ClientPolicy.tendInterval`         |
 | timeout              | 1000    | Cluster tend info call timeout in milliseconds                                                                | `ClientPolicy.timeout`              |
 | totalTimeout         | 0       | Total transaction timeout in milliseconds. `Statement.setQueryTimeout()` overrides it for one statement       | `Policy.totalTimeout`               |
-| useServicesAlternate | `false` | Use "services-alternate" instead of "services" for cluster tending                                            | `ClientPolicy.useServicesAlternate` |
+| useServicesAlternate | `false` | Use "services-alternate" instead of "services" for cluster tending. Needs `alternate-access-address` on nodes | `ClientPolicy.useServicesAlternate` |
 | sendKey              | `false` | Send user key on both reads and writes                                                                        | `Policy.sendKey`                    |
 | durableDelete        | `false` | If the transaction results in a record deletion, leave a tombstone for the record                             | `Policy.durableDelete`              |
 | expiration           | 0       | 0 : use namespace `default-ttl`; -1: never expire; -2 don't change the ttl; otherwise seconds till expiration | `Policy.expiration`                 |

@@ -46,7 +46,7 @@ runs:
         echo "${{ inputs.artifact-id }}"
 
     - name: Setup JFrog CLI
-      uses: step-security/setup-jfrog-cli@f67dd6dcfe5fab8d1ebd695c456631275009a39d # v5.2.0
+      uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
       env:
         JF_URL: ${{ inputs.jfrog-platform-url }}
         JF_PROJECT: database
